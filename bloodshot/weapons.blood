@@ -1,0 +1,598 @@
+/// Fictional weapons, drawn as jewellery from one imaginary maker. Origin is the grip, muzzle along +Z, up is +Y.
+/// Proportions are exaggerated for the overhead camera, so each has its strongest pattern on top: chevrons,
+/// brass spines, light slits. Nothing here models a real mechanism.
+namespace lw_assets
+
+// ── shop tools ──────────────────────────────────────────────────────────────────────────────────────
+/// A point in side view: metres along the barrel, then up.
+fn q(z: f32, y: f32) -> bloodshot.Point2 { bloodshot.pt2(z, y) }
+/// Side view onto the ZY plane, thickness along X.
+fn flank() -> bloodshot.Transform3D { id().yaw(-std.f32.HALF_PI) }
+
+/// A side profile cut from stock `wide` thick.
+fn Model.cut_at(mut m: Model, xf: bloodshot.Transform3D, wide: f32, edge: f32, pts: [bloodshot.Point2], p: Paint) {
+    m.add_at(bloodshot.Mesh3D.extrude_polygon(pts, [], bloodshot.ExtrudeOptions { depth: wide, bevel: edge, bevel_segments: if edge > 0.004 { 3 } else if edge > 0.0016 { 2 } else { 1 } }), xf.compose(flank()), p)
+}
+fn Model.cut(mut m: Model, wide: f32, edge: f32, pts: [bloodshot.Point2], p: Paint) { m.cut_at(id(), wide, edge, pts, p) }
+/// The same profile with one window through it.
+fn Model.cut_open(mut m: Model, wide: f32, edge: f32, pts: [bloodshot.Point2], hole: [bloodshot.Point2], p: Paint) {
+    let h: Vec<bloodshot.Point2> = []
+    for x in hole { h.push(x) }
+    m.add_at(bloodshot.Mesh3D.extrude_polygon(pts, [h], bloodshot.ExtrudeOptions { depth: wide, bevel: edge, bevel_segments: if edge > 0.0016 { 2 } else { 1 } }), flank(), p)
+}
+/// Matching plates let into both flanks, `x` from the centre line.
+fn Model.cheeks(mut m: Model, x: f32, wide: f32, edge: f32, pts: [bloodshot.Point2], p: Paint) {
+    m.cut_at(at(x, 0.0, 0.0), wide, edge, pts, p)
+    m.cut_at(at(-x, 0.0, 0.0), wide, edge, pts, p)
+}
+
+/// One cross-section of a housing: a rounded rectangle, optionally narrower on top.
+@derive(Copy)
+struct Sec { z: f32, y: f32, w: f32, h: f32, c: f32, top: f32 = 1.0 }
+fn sec(z: f32, y: f32, w: f32, h: f32, c: f32) -> Sec { Sec { z, y, w, h, c } }
+
+const ARC: u64 = 3
+const QUARTER: f32 = 0.7853982
+const SIDES: [f32; 2] = [-1.0, 1.0]
+fn Sec.rim(s: Sec, k: u64) -> (bloodshot.V3, bloodshot.V3) {
+    let corner = k / (ARC + 1)
+    let a = (corner.to_f32() + (k % (ARC + 1)).to_f32() / ARC.to_f32()) * std.f32.HALF_PI
+    let sx = if corner == 0 || corner == 3 { 1.0 } else { -1.0 }
+    let sy = if corner < 2 { 1.0 } else { -1.0 }
+    let y = sy * (s.h * 0.5 - s.c) + s.c * a.sin()
+    let x = (sx * (s.w * 0.5 - s.c) + s.c * a.cos()) * mixf(1.0, s.top, y / s.h + 0.5)
+    (v(x, s.y + y, s.z), v(0.0 - a.sin(), a.cos(), 0.0))
+}
+fn hull_facet(secs: [Sec], i: u64, k: u64) -> bloodshot.V3 {
+    let a = secs[i].rim(k)
+    a.1.cross(secs[i + 1].rim(k).0.sub(a.0)).unit()
+}
+/// A housing run through its sections. Gentle bends shade smooth, sharp steps stay crisp.
+fn Model.hull(mut m: Model, secs: [Sec], p: Paint) {
+    let t = bloodshot.Mesh3D {}
+    let n = (ARC + 1) * 4
+    for i in 0..secs.len() - 1 {
+        let base = t.positions.len()
+        for k in 0..n {
+            let f = hull_facet(secs, i, k)
+            let lo = f
+            let hi = f
+            if i > 0 { let g = hull_facet(secs, i - 1, k); if g.dot(f) > 0.86 { lo = f.add(g).unit() } }
+            if i + 2 < secs.len() { let g = hull_facet(secs, i + 1, k); if g.dot(f) > 0.86 { hi = f.add(g).unit() } }
+            t.vertex(secs[i].rim(k).0, lo, 0.0, 0.0)
+            t.vertex(secs[i + 1].rim(k).0, hi, 0.0, 1.0)
+        }
+        for k in 0..n {
+            let a = base + k * 2
+            let b = base + ((k + 1) % n) * 2
+            t.triangle(a, b, a + 1)
+            t.triangle(a + 1, b, b + 1)
+        }
+    }
+    for e in 0..2 {
+        let s = if e == 0 { secs[0] } else { secs[secs.len() - 1] }
+        let base = t.positions.len()
+        let out = v(0.0, 0.0, if e == 0 { -1.0 } else { 1.0 })
+        t.vertex(v(0.0, s.y, s.z), out, 0.0, 0.0)
+        for k in 0..n { t.vertex(s.rim(k).0, out, 0.0, 0.0) }
+        for k in 0..n {
+            let a = base + 1 + k
+            let b = base + 1 + (k + 1) % n
+            if e == 0 { t.triangle(base, b, a) } else { t.triangle(base, a, b) }
+        }
+    }
+    m.add(t, p)
+}
+/// Turned on a lathe about the barrel line; heights in the profile are metres along Z.
+fn Model.turned(mut m: Model, x: f32, y: f32, prof: [bloodshot.Profile3D], segs: u32, p: Paint) {
+    m.lathe(prof, segs, at(x, y, 0.0).pitch(std.f32.HALF_PI), p)
+}
+/// A machined band round the barrel line.
+fn Model.band(mut m: Model, x: f32, y: f32, z0: f32, z1: f32, r: f32, r_in: f32, segs: u32, p: Paint) {
+    let e = fmin((z1 - z0) * 0.3, (r - r_in) * 0.5)
+    m.turned(x, y, [pr(r_in, z0), pr(r - e, z0), pr(r, z0 + e), pr(r, z1 - e), pr(r - e, z1), pr(r_in, z1)], segs, p)
+}
+/// Bore: a dark plug set just inside a muzzle.
+fn Model.bore(mut m: Model, x: f32, y: f32, z: f32, r: f32) { m.tube(v(x, y, z - 0.012), v(x, y, z), r, r, 12, ink(4, 4, 6, 0.8)) }
+fn Model.wire(mut m: Model, knots: [bloodshot.Sweep3D], sides: u64, steps: u64, p: Paint) {
+    let t = bloodshot.Mesh3D {}
+    t.sweep(knots, v(1.0, 0.0, 0.0), sides, steps)
+    m.add(t, p)
+}
+fn k3(x: f32, y: f32, z: f32, w: f32, d: f32) -> bloodshot.Sweep3D { bloodshot.section3d(v(x, y, z), w, d) }
+
+/// Domed rivet facing `out`; a slot makes it a screw.
+fn Model.gun_stud(mut m: Model, c: bloodshot.V3, out: bloodshot.V3, r: f32, slot: bool, p: Paint) {
+    let xf = bloodshot.Transform3D.align_y(c, out)
+    m.lathe([pr(r, 0.0 - r * 0.4), pr(r, r * 0.28), pr(r * 0.70, r * 0.56), pr(0.0, r * 0.66)], 9, xf, p)
+    if slot { m.bx_at(v(r * 1.5, r * 0.2, r * 0.26), 0.0, xf.yaw(c.z * 90.0 + c.y * 40.0).compose(at(0.0, r * 0.60, 0.0)), ink(8, 7, 8, 0.7)) }
+}
+fn Model.studs(mut m: Model, x: f32, y: f32, z: f32, r: f32, slot: bool, p: Paint) {
+    m.gun_stud(v(x, y, z), v(1.0, 0.0, 0.0), r, slot, p)
+    m.gun_stud(v(-x, y, z), v(-1.0, 0.0, 0.0), r, slot, p)
+}
+/// Sunburst engraving on both flanks: raised rays from `c0` to `c1` out of a point at (z, y).
+fn Model.sunburst(mut m: Model, x: f32, y: f32, z: f32, c0: f32, c1: f32, a0: f32, a1: f32, n: u64, w: f32, p: Paint) {
+    for i in 0..n {
+        let a = mixf(a0, a1, i.to_f32() / (n - 1).to_f32())
+        let far = if i % 2 == 0 { c1 } else { mixf(c0, c1, 0.72) }
+        let mid = (c0 + far) * 0.5
+        for s in SIDES { m.bx_at(v(0.0016, far - c0, w), 0.0, at(x * s, y + a.cos() * mid, z + a.sin() * mid).pitch(a), p) }
+    }
+}
+/// Chevron lying on a top surface, apex forward.
+fn Model.chevron(mut m: Model, y: f32, z: f32, half: f32, w: f32, p: Paint) {
+    for s in SIDES { m.bx_at(v(w, 0.0022, half * 1.414 + w), 0.0, at(s * half * 0.5, y, z - half * 0.5).yaw(0.0 - s * QUARTER), p) }
+}
+
+// ── stock parts ─────────────────────────────────────────────────────────────────────────────────────
+fn gun_lacquer() -> Paint { ink(13, 12, 16, 0.20) }
+fn ivory() -> Paint { of(K_WAX, ink(198, 182, 154, 0.32)) }
+fn nickel() -> Paint { alloy(196, 192, 186, 0.20) }
+fn blued() -> Paint { alloy(58, 68, 96, 0.28) }
+fn copper() -> Paint { alloy(206, 118, 78, 0.28) }
+fn gun_burl() -> Paint { of(K_WOOD, ink(112, 50, 26, 0.30)) }
+fn lume() -> Paint { glow(255, 255, 255) }
+/// The same light behind smoked glass, for windows wide enough to blow out.
+fn gun_ember() -> Paint { glow(190, 186, 180) }
+/// Part-metal: keeps some colour of its own, so relief and housings still read where the room reflects black.
+fn gun_gilt() -> Paint { Paint { metal: 0.56, ..ink(226, 170, 84, 0.32) } }
+fn gun_iron() -> Paint { Paint { metal: 0.58, ..ink(72, 76, 92, 0.34) } }
+fn hide() -> Paint { of(K_LEATHER, ink(30, 26, 28, 0.62)) }
+
+/// Raked grip: frame, two swelling scales about 32 mm across, a cap, and a maker's boss.
+fn Model.hilt(mut m: Model, y: f32, len: f32, frame: Paint, scales: Paint, trim: Paint, wrapped: bool) {
+    let k = len / 0.115
+    let xf = at(0.0, y - len * 0.42, -0.012).pitch(0.22)
+    m.cut_at(xf, 0.021, 0.004, [
+        q(0.020, 0.062 * k), q(0.0225, 0.030 * k), q(0.0245, 0.012 * k), q(0.0215, -0.006 * k), q(0.0240, -0.022 * k), q(0.0215, -0.038 * k), q(0.0275, -0.052 * k), q(0.0275, -0.060 * k)
+        q(-0.0280, -0.060 * k), q(-0.0310, -0.048 * k), q(-0.0265, -0.020 * k), q(-0.0270, 0.012 * k), q(-0.0240, 0.040 * k), q(-0.0200, 0.062 * k)
+    ], frame)
+    m.cut_at(xf, 0.032, 0.0055, [q(0.0165, 0.034 * k), q(0.0180, 0.0), q(0.0190, -0.044 * k), q(-0.0250, -0.044 * k), q(-0.0215, 0.0), q(-0.0200, 0.034 * k)], scales)
+    if wrapped { for i in 0..6 { m.bx_at(v(0.0336, 0.0036, 0.040), 0.0014, xf.compose(at(0.0, (0.024 - i.to_f32() * 0.0125) * k, -0.0015).pitch(0.30)), scales) } }
+    m.bx_at(v(0.031, 0.0075, 0.058), 0.0024, xf.compose(at(0.0, -0.059 * k, -0.0005)), trim)
+    m.bx_at(v(0.0245, 0.004, 0.050), 0.0012, xf.compose(at(0.0, -0.066 * k, -0.0005)), frame)
+    for s in SIDES { m.gun_stud(xf.point(v(0.0150 * s, -0.034 * k, -0.003)), v(s, 0.0, 0.0), 0.0062, false, trim) }
+}
+/// Guard loop and trigger.
+fn Model.guard(mut m: Model, z0: f32, z1: f32, y: f32, drop: f32, p: Paint, blade: Paint) {
+    m.wire([k3(0.0, y, z1 + 0.004, 0.0062, 0.0022), k3(0.0, y - drop * 0.42, z1 + 0.004, 0.0056, 0.0020), k3(0.0, y - drop * 0.88, z1 - 0.010, 0.0052, 0.0020), k3(0.0, y - drop, (z0 + z1) * 0.5, 0.0052, 0.0020), k3(0.0, y - drop * 0.90, z0, 0.0056, 0.0022)], 8, 4, p)
+    let z = z0 + (z1 - z0) * 0.34
+    m.cut(0.0070, 0.0014, [q(z, y + 0.004), q(z + 0.010, y + 0.004), q(z + 0.0075, y - drop * 0.30), q(z + 0.0125, y - drop * 0.66), q(z + 0.0075, y - drop * 0.70), q(z + 0.0010, y - drop * 0.34)], blade)
+}
+
+// ── the armory ──────────────────────────────────────────────────────────────────────────────────────
+/// Everyday pistol: stacked kites on the flanks, a lit spine down the slide, a tail fin.
+fn kite() -> Model {
+    let m = Model.new("w_kite")
+    m.cut(0.026, 0.0024, [q(-0.046, 0.036), q(-0.044, 0.018), q(-0.022, 0.007), q(0.070, 0.007), q(0.077, 0.013), q(0.124, 0.013), q(0.131, 0.020), q(0.166, 0.020), q(0.174, 0.028), q(0.170, 0.036)], gun_iron())
+    m.cut(0.0275, 0.0010, [q(0.082, 0.0165), q(0.120, 0.0165), q(0.120, 0.0195), q(0.082, 0.0195)], brass())
+    m.hull([Sec { top: 0.84, ..sec(-0.052, 0.053, 0.028, 0.034, 0.006) }, Sec { top: 0.84, ..sec(-0.046, 0.053, 0.036, 0.042, 0.007) }, Sec { top: 0.84, ..sec(0.138, 0.053, 0.036, 0.042, 0.007) }, Sec { top: 0.86, ..sec(0.190, 0.055, 0.028, 0.034, 0.007) }, sec(0.196, 0.055, 0.023, 0.028, 0.006)], gun_iron())
+    m.cheeks(0.0172, 0.0032, 0.0009, [q(-0.013, 0.053), q(0.030, 0.0665), q(0.150, 0.0545), q(0.030, 0.0395)], brass())
+    m.cheeks(0.0184, 0.0030, 0.0008, [q(-0.005, 0.053), q(0.031, 0.0632), q(0.128, 0.0542), q(0.031, 0.0428)], blued())
+    m.cheeks(0.0193, 0.0022, 0.0, [q(0.012, 0.053), q(0.034, 0.0575), q(0.096, 0.0536), q(0.034, 0.0485)], gun_ember())
+    for i in 0..5 { m.bx_at(v(0.0370, 0.031, 0.0032), 0.0008, at(0.0, 0.053, -0.040 + i.to_f32() * 0.0062).pitch(0.34), steel()) }
+    // Spine: rails, a lit slit, chevrons running at the muzzle.
+    for s in SIDES { m.bx(v(s * 0.0085, 0.0744, 0.050), v(0.0026, 0.0030, 0.176), 0.0007, steel()) }
+    m.bx(v(0.0, 0.0748, 0.044), v(0.0074, 0.0040, 0.112), 0.0010, brass())
+    m.bx(v(0.0, 0.0762, 0.044), v(0.0028, 0.0032, 0.100), 0.0, gun_ember())
+    for i in 0..3 { m.chevron(0.0750, 0.150 - i.to_f32() * 0.0125, 0.0075, 0.0026, gun_gilt()) }
+    m.turned(0.0, 0.055, [pr(0.0, 0.190), pr(0.0126, 0.190), pr(0.0126, 0.2020), pr(0.0112, 0.2034), pr(0.0112, 0.2090), pr(0.0130, 0.2100), pr(0.0130, 0.2140), pr(0.0120, 0.2150), pr(0.0080, 0.2150), pr(0.0074, 0.206), pr(0.0, 0.206)], 16, nickel())
+    m.band(0.0, 0.055, 0.2030, 0.2082, 0.0142, 0.0100, 16, brass())
+    m.bore(0.0, 0.055, 0.2130, 0.0082)
+    m.cut(0.0044, 0.0012, [q(0.166, 0.071), q(0.182, 0.0845), q(0.187, 0.0845), q(0.188, 0.070)], brass())
+    m.cut(0.0074, 0.0016, [q(-0.060, 0.062), q(-0.056, 0.074), q(-0.040, 0.0845), q(-0.032, 0.0845), q(-0.026, 0.072), q(-0.046, 0.066)], brass())
+    m.studs(0.0130, 0.022, -0.026, 0.0036, true, nickel()); m.studs(0.0130, 0.024, 0.145, 0.0032, true, nickel())
+    m.guard(0.014, 0.066, 0.009, 0.040, brass(), nickel())
+    m.hilt(0.020, 0.115, gun_iron(), hide(), brass(), true)
+    m
+}
+
+/// The heavy one: a fluted column for a barrel, a lit drum, and a gavel for a hammer.
+fn magistrate() -> Model {
+    let m = Model.new("w_magistrate")
+    m.cut_open(0.026, 0.0030, [q(-0.060, 0.026), q(-0.056, 0.060), q(-0.036, 0.086), q(-0.012, 0.0965), q(0.086, 0.0965), q(0.092, 0.088), q(0.092, 0.016), q(0.080, 0.006), q(-0.010, 0.003), q(-0.040, 0.008)], [q(-0.004, 0.0135), q(-0.004, 0.0868), q(0.074, 0.0868), q(0.074, 0.0135)], nickel())
+    // Drum: six flutes with a light in each valley, crowned both ends.
+    m.add_at(bloodshot.mesh_lathe_fluted([pr(0.0, 0.0), pr(0.030, 0.0), pr(0.0332, 0.004), pr(0.0332, 0.064), pr(0.030, 0.068), pr(0.0, 0.068)], 48, 6, 0.085), at(0.0, 0.050, 0.001).pitch(std.f32.HALF_PI), blued())
+    m.band(0.0, 0.050, 0.004, 0.0085, 0.0362, 0.026, 28, brass()); m.band(0.0, 0.050, 0.061, 0.0655, 0.0362, 0.026, 28, brass())
+    for i in 0..6 {
+        let a = i.to_f32() * std.f32.TAU / 6.0
+        let xf = at(a.sin() * 0.0312, 0.050 + a.cos() * 0.0312, 0.0345).compose(id().rotated_about(v(0.0, 0.0, 1.0), 0.0 - a))
+        m.bx_at(v(0.0100, 0.0030, 0.044), 0.0010, xf, brass()); m.bx_at(v(0.0058, 0.0042, 0.038), 0.0, xf, lume())
+    }
+    // Column: base, fluted shaft, stepped capital.
+    m.turned(0.0, 0.066, [pr(0.0, 0.080), pr(0.0225, 0.080), pr(0.0225, 0.092), pr(0.0200, 0.0935), pr(0.0200, 0.100), pr(0.0170, 0.104), pr(0.0150, 0.104)], 20, brass())
+    m.add_at(bloodshot.mesh_lathe_fluted([pr(0.0172, 0.100), pr(0.0166, 0.256)], 96, 16, 0.055), at(0.0, 0.066, 0.0).pitch(std.f32.HALF_PI), nickel())
+    m.turned(0.0, 0.066, [pr(0.0150, 0.252), pr(0.0178, 0.252), pr(0.0200, 0.260), pr(0.0200, 0.268), pr(0.0225, 0.270), pr(0.0225, 0.280), pr(0.0250, 0.282), pr(0.0250, 0.294), pr(0.0225, 0.300), pr(0.0125, 0.300), pr(0.0115, 0.288), pr(0.0, 0.288)], 20, nickel())
+    m.band(0.0, 0.066, 0.2705, 0.2795, 0.0236, 0.018, 20, brass())
+    m.bore(0.0, 0.066, 0.2965, 0.0124)
+    // Rib on posts, with a stepped sight.
+    m.hull([sec(0.082, 0.0965, 0.010, 0.006, 0.0014), sec(0.262, 0.0945, 0.0075, 0.005, 0.0014)], brass())
+    for i in 0..7 { m.bx(v(0.0, 0.0880, 0.106 + i.to_f32() * 0.0235), v(0.0054, 0.0110, 0.0072), 0.0010, brass()) }
+    m.cut(0.0046, 0.0012, [q(0.238, 0.095), q(0.262, 0.1080), q(0.270, 0.1080), q(0.276, 0.088)], brass())
+    for i in 0..3 { m.chevron(0.0978, 0.066 - i.to_f32() * 0.018, 0.0088, 0.0034, gun_gilt()) }
+    // Keel in three setbacks.
+    m.cut(0.0215, 0.0022, [q(0.088, 0.050), q(0.088, 0.036), q(0.246, 0.040), q(0.254, 0.050)], nickel())
+    m.cut(0.0180, 0.0020, [q(0.088, 0.039), q(0.088, 0.024), q(0.202, 0.031), q(0.210, 0.041)], blued())
+    m.cut(0.0140, 0.0018, [q(0.088, 0.030), q(0.088, 0.012), q(0.152, 0.021), q(0.160, 0.032)], nickel())
+    m.cheeks(0.0106, 0.0020, 0.0006, [q(0.094, 0.0418), q(0.232, 0.0440), q(0.232, 0.0462), q(0.094, 0.0450)], brass())
+    // Gavel.
+    m.cut(0.0080, 0.0018, [q(-0.050, 0.066), q(-0.064, 0.090), q(-0.060, 0.100), q(-0.052, 0.100), q(-0.036, 0.078)], brass())
+    m.lathe([pr(0.0, -0.0185), pr(0.0070, -0.0185), pr(0.0086, -0.0165), pr(0.0086, -0.0110), pr(0.0066, -0.0095), pr(0.0062, 0.0), pr(0.0066, 0.0095), pr(0.0086, 0.0110), pr(0.0086, 0.0165), pr(0.0070, 0.0185), pr(0.0, 0.0185)], 14, at(0.0, 0.1010, -0.057).compose(id().rotated_about(v(0.0, 0.0, 1.0), std.f32.HALF_PI)), brass())
+    m.sunburst(0.0132, 0.032, -0.030, 0.009, 0.034, -0.95, 0.75, 7, 0.0018, gun_gilt()); m.studs(0.0130, 0.032, -0.030, 0.0066, true, brass())
+    m.studs(0.0130, 0.0095, 0.066, 0.0036, true, brass())
+    m.guard(0.016, 0.072, 0.006, 0.042, brass(), blued())
+    m.hilt(0.015, 0.130, nickel(), of(K_WOOD, ink(112, 26, 20, 0.24)), brass(), false)
+    m
+}
+
+/// Stinger: a banded body with light showing between its plates.
+fn hornet() -> Model {
+    let m = Model.new("w_hornet")
+    m.hull([sec(-0.092, 0.060, 0.034, 0.046, 0.010), sec(-0.080, 0.060, 0.044, 0.060, 0.012), sec(0.200, 0.060, 0.046, 0.060, 0.012), sec(0.246, 0.063, 0.036, 0.046, 0.012), sec(0.250, 0.063, 0.030, 0.040, 0.010)], gun_iron())
+    for i in 0..5 {
+        let z = -0.070 + i.to_f32() * 0.050
+        let g = 1.0 - (i.to_f32() - 1.6).abs() * 0.035
+        m.hull([sec(z, 0.061, 0.047 * g, 0.062 * g, 0.014), sec(z + 0.006, 0.061, 0.052 * g, 0.068 * g, 0.015), sec(z + 0.036, 0.061, 0.059 * g, 0.074 * g, 0.016), sec(z + 0.0375, 0.061, 0.054 * g, 0.069 * g, 0.015)], gun_lacquer())
+        m.hull([sec(z + 0.0345, 0.061, 0.0610 * g, 0.0760 * g, 0.0165), sec(z + 0.0405, 0.061, 0.0622 * g, 0.0772 * g, 0.0168)], gun_gilt())
+        m.hull([sec(z + 0.0400, 0.061, 0.0520 * g, 0.0670 * g, 0.015), sec(z + 0.0440, 0.061, 0.0500 * g, 0.0650 * g, 0.015)], gun_ember())
+        m.cut(0.0052, 0.0014, [q(z + 0.004, 0.091), q(z + 0.030, 0.1050), q(z + 0.036, 0.1050), q(z + 0.038, 0.092)], brass())
+    }
+    // Shroud: eight bars round a barrel, then three stings.
+    m.turned(0.0, 0.064, [pr(0.0, 0.244), pr(0.0110, 0.244), pr(0.0110, 0.338), pr(0.0125, 0.340), pr(0.0125, 0.350), pr(0.0080, 0.350), pr(0.0074, 0.340), pr(0.0, 0.340)], 14, nickel())
+    m.bore(0.0, 0.064, 0.3475, 0.0080)
+    m.band(0.0, 0.064, 0.248, 0.257, 0.0230, 0.010, 18, brass()); m.band(0.0, 0.064, 0.284, 0.289, 0.0205, 0.012, 18, gun_iron()); m.band(0.0, 0.064, 0.318, 0.327, 0.0205, 0.010, 18, brass())
+    for i in 0..8 {
+        let a = i.to_f32() * QUARTER + 0.3927
+        m.tube(v(a.cos() * 0.0180, 0.064 + a.sin() * 0.0180, 0.252), v(a.cos() * 0.0165, 0.064 + a.sin() * 0.0165, 0.322), 0.0034, 0.0030, 6, gun_iron())
+    }
+    for i in 0..3 {
+        let xf = at(0.0, 0.064, 0.0).compose(id().rotated_about(v(0.0, 0.0, 1.0), i.to_f32() * std.f32.TAU / 3.0))
+        m.cut_at(xf, 0.0050, 0.0012, [q(0.318, 0.010), q(0.318, 0.0215), q(0.336, 0.0225), q(0.358, 0.0135), q(0.346, 0.0115)], brass())
+    }
+    // Curved magazine with a sight strip.
+    let back: Vec<bloodshot.Point2> = []
+    for i in 0..15 {
+        let t = (if i < 8 { i } else { 14 - i }).to_f32() / 7.0
+        let side = if i < 8 { -1.0 } else { 1.0 }
+        let lean = 0.10 + t * 0.34
+        let y = 0.030 - t * 0.172
+        back.push(q(0.120 + t * t * 0.030 + side * 0.0215 * lean.cos(), y + side * 0.0215 * lean.sin()))
+    }
+    m.cut(0.0260, 0.0040, back, blued())
+    for i in 0..6 {
+        let t = 0.18 + i.to_f32() * 0.128
+        let xf = at(0.0, 0.030 - t * 0.172, 0.120 + t * t * 0.030).pitch(0.0 - (0.10 + t * 0.34))
+        m.bx_at(v(0.0275, 0.0034, 0.0400), 0.0010, xf, gun_iron()); m.bx_at(v(0.0272, 0.0110, 0.0060), 0.0, xf.compose(at(0.0, -0.0112, 0.004)), gun_ember())
+    }
+    m.bx_at(v(0.0310, 0.0080, 0.0500), 0.0024, at(0.0, -0.1450, 0.1510).pitch(-0.44), brass())
+    m.hull([sec(0.092, 0.026, 0.036, 0.014, 0.004), sec(0.150, 0.026, 0.036, 0.014, 0.004)], gun_iron())
+    // Wire stock.
+    for s in SIDES {
+        m.stroke([v(s * 0.0125, 0.074, -0.082), v(s * 0.0125, 0.074, -0.205)], 0.0044, 7, nickel())
+        m.stroke([v(s * 0.0125, 0.046, -0.082), v(s * 0.0125, 0.010, -0.206)], 0.0036, 7, nickel())
+        m.band(s * 0.0125, 0.074, -0.150, -0.140, 0.0066, 0.003, 10, brass())
+    }
+    m.cut(0.0340, 0.0040, [q(-0.204, 0.090), q(-0.210, 0.052), q(-0.207, 0.010), q(-0.198, -0.012), q(-0.212, -0.012), q(-0.221, 0.010), q(-0.224, 0.052), q(-0.218, 0.090)], hide())
+    m.cut(0.0355, 0.0014, [q(-0.2005, 0.092), q(-0.2055, 0.052), q(-0.2030, 0.012), q(-0.2060, 0.012), q(-0.2100, 0.052), q(-0.2050, 0.092)], brass())
+    m.hull([sec(-0.070, 0.026, 0.028, 0.016, 0.004), sec(0.080, 0.024, 0.028, 0.012, 0.004)], gun_iron())
+    m.studs(0.0142, 0.024, -0.050, 0.0036, true, nickel()); m.studs(0.0142, 0.024, 0.064, 0.0036, true, nickel())
+    m.guard(0.014, 0.070, 0.018, 0.044, brass(), nickel())
+    m.hilt(0.022, 0.115, gun_iron(), hide(), brass(), true)
+    m
+}
+
+/// Twin columns, walnut, and a sunburst on the breech.
+fn verdict() -> Model {
+    let m = Model.new("w_verdict")
+    for s in SIDES {
+        m.turned(s * 0.022, 0.066, [pr(0.0, 0.040), pr(0.0222, 0.040), pr(0.0222, 0.100), pr(0.0205, 0.110), pr(0.0195, 0.520), pr(0.0210, 0.526), pr(0.0210, 0.556), pr(0.0200, 0.560), pr(0.0158, 0.560), pr(0.0150, 0.546), pr(0.0, 0.546)], 18, blued())
+        m.bore(s * 0.022, 0.066, 0.5560, 0.0158)
+        for z in [0.116f32, 0.398, 0.532] { m.band(s * 0.022, 0.066, z, z + 0.007, 0.0226, 0.018, 18, brass()) }
+    }
+    // Rib: brass on posts, stepping down to the bead, with a lit channel at the breech.
+    m.hull([sec(0.046, 0.0930, 0.0150, 0.008, 0.0018), sec(0.180, 0.0915, 0.0120, 0.007, 0.0018), sec(0.552, 0.0880, 0.0085, 0.006, 0.0018)], brass())
+    for i in 0..11 { m.bx(v(0.0, 0.0820, 0.150 + i.to_f32() * 0.036), v(0.0060, 0.0120, 0.0100), 0.0014, brass()) }
+    m.bx(v(0.0, 0.0974, 0.110), v(0.0046, 0.0030, 0.110), 0.0, lume())
+    m.gun_stud(v(0.0, 0.0905, 0.544), v(0.0, 1.0, 0.0), 0.0052, false, ivory())
+    for i in 0..4 { m.chevron(0.0958, 0.222 - i.to_f32() * 0.013, 0.0052, 0.0024, nickel()) }
+    // Forend: walnut with cut grooves and a brass nose.
+    m.hull([sec(0.168, 0.036, 0.044, 0.030, 0.010), sec(0.180, 0.034, 0.058, 0.038, 0.014), sec(0.300, 0.035, 0.060, 0.038, 0.015), sec(0.372, 0.040, 0.050, 0.030, 0.012)], gun_burl())
+    m.hull([sec(0.370, 0.040, 0.052, 0.032, 0.012), sec(0.380, 0.041, 0.050, 0.030, 0.012), sec(0.388, 0.044, 0.036, 0.022, 0.009)], brass())
+    for i in 0..9 { let z = 0.200 + i.to_f32() * 0.0125; m.hull([sec(z, 0.0345, 0.0595, 0.0385, 0.015), sec(z + 0.003, 0.0345, 0.0620, 0.0405, 0.016), sec(z + 0.007, 0.0345, 0.0620, 0.0405, 0.016), sec(z + 0.010, 0.0345, 0.0595, 0.0385, 0.015)], gun_burl()) }
+    // Breech: brass, bolstered, engraved.
+    m.hull([sec(-0.070, 0.050, 0.038, 0.046, 0.012), sec(-0.056, 0.052, 0.056, 0.064, 0.014), sec(0.030, 0.053, 0.064, 0.070, 0.016), sec(0.052, 0.053, 0.066, 0.072, 0.018), sec(0.056, 0.053, 0.060, 0.066, 0.016)], alloy(190, 146, 78, 0.28))
+    m.cheeks(0.0300, 0.0060, 0.0014, [q(-0.050, 0.052), q(-0.030, 0.074), q(0.036, 0.074), q(0.044, 0.052), q(0.036, 0.030), q(-0.030, 0.030)], blued())
+    m.sunburst(0.0334, 0.034, -0.002, 0.008, 0.037, -1.15, 1.15, 9, 0.0020, gun_gilt()); m.studs(0.0325, 0.034, -0.002, 0.0068, true, brass())
+    m.hull([sec(-0.050, 0.0850, 0.026, 0.008, 0.002), sec(0.044, 0.0890, 0.022, 0.008, 0.002)], blued())
+    for i in 0..3 { m.chevron(0.0934 - i.to_f32() * 0.0008, 0.034 - i.to_f32() * 0.020, 0.0095, 0.0036, gun_gilt()) }
+    for s in SIDES { m.cut_at(at(s * 0.0190, 0.0, 0.0), 0.0086, 0.0018, [q(-0.052, 0.076), q(-0.074, 0.092), q(-0.076, 0.103), q(-0.068, 0.105), q(-0.050, 0.092), q(-0.034, 0.084)], brass()) }
+    // Stock: one sweep of walnut to a brass heel.
+    m.cut(0.0420, 0.0110, [q(-0.056, 0.074), q(-0.110, 0.062), q(-0.170, 0.056), q(-0.300, 0.046), q(-0.306, -0.052), q(-0.280, -0.056), q(-0.190, -0.018), q(-0.110, 0.012), q(-0.056, 0.026)], gun_burl())
+    m.cut(0.0450, 0.0044, [q(-0.170, 0.060), q(-0.290, 0.052), q(-0.290, 0.030), q(-0.250, 0.026), q(-0.190, 0.040)], hide())
+    m.cut(0.0445, 0.0040, [q(-0.298, 0.050), q(-0.304, 0.000), q(-0.303, -0.058), q(-0.314, -0.060), q(-0.318, 0.000), q(-0.313, 0.050)], brass())
+    m.cut(0.0425, 0.0044, [q(-0.312, 0.048), q(-0.317, 0.000), q(-0.313, -0.058), q(-0.322, -0.058), q(-0.328, 0.000), q(-0.322, 0.048)], hide())
+    m.cheeks(0.0212, 0.0020, 0.0006, [q(-0.222, 0.006), q(-0.206, 0.018), q(-0.190, 0.006), q(-0.206, -0.006)], brass())
+    m.guard(0.014, 0.074, 0.018, 0.046, brass(), nickel())
+    m.hilt(0.022, 0.115, alloy(190, 146, 78, 0.28), gun_burl(), brass(), false)
+    m
+}
+
+/// Ivory lance: long, pale, and pointed at one thing.
+fn lancer() -> Model {
+    let m = Model.new("w_lancer")
+    m.hull([sec(-0.110, 0.060, 0.034, 0.050, 0.010), sec(-0.098, 0.060, 0.046, 0.064, 0.013), Sec { top: 0.80, ..sec(0.120, 0.062, 0.052, 0.068, 0.013) }, Sec { top: 0.78, ..sec(0.236, 0.062, 0.046, 0.056, 0.012) }, sec(0.272, 0.062, 0.036, 0.044, 0.010)], ivory())
+    m.cut(0.0400, 0.0034, [q(-0.104, 0.040), q(-0.090, 0.022), q(0.080, 0.018), q(0.176, 0.018), q(0.196, 0.030), q(0.262, 0.036), q(0.262, 0.050), q(-0.104, 0.050)], gun_iron())
+    m.cheeks(0.0246, 0.0036, 0.0008, [q(-0.086, 0.0600), q(0.070, 0.0600), q(0.090, 0.0700), q(0.216, 0.0660), q(0.216, 0.0690), q(0.088, 0.0730), q(0.066, 0.0630), q(-0.086, 0.0630)], brass())
+    m.cheeks(0.0250, 0.0026, 0.0008, [q(-0.080, 0.0440), q(0.066, 0.0440), q(0.078, 0.0520), q(0.066, 0.0550), q(-0.080, 0.0550)], blued())
+    for i in 0..5 { m.cheeks(0.0262, 0.0022, 0.0, [q(-0.066 + i.to_f32() * 0.026, 0.0465), q(-0.050 + i.to_f32() * 0.026, 0.0465), q(-0.046 + i.to_f32() * 0.026, 0.0525), q(-0.062 + i.to_f32() * 0.026, 0.0525)], gun_ember()) }
+    // Forend with raked ribs, then the lance head.
+    m.hull([sec(0.262, 0.060, 0.034, 0.038, 0.009), sec(0.276, 0.060, 0.040, 0.044, 0.011), sec(0.400, 0.061, 0.032, 0.036, 0.010), sec(0.420, 0.062, 0.024, 0.028, 0.009)], gun_iron())
+    for i in 0..6 { m.bx_at(v(0.0430 - i.to_f32() * 0.0014, 0.0400 - i.to_f32() * 0.0012, 0.0060), 0.0018, at(0.0, 0.0605, 0.290 + i.to_f32() * 0.0185).pitch(-0.42), ivory()) }
+    m.turned(0.0, 0.062, [pr(0.0, 0.410), pr(0.0130, 0.410), pr(0.0110, 0.430), pr(0.0100, 0.500), pr(0.0125, 0.504), pr(0.0125, 0.518), pr(0.0115, 0.520), pr(0.0072, 0.520), pr(0.0066, 0.508), pr(0.0, 0.508)], 14, nickel())
+    m.bore(0.0, 0.062, 0.5170, 0.0071)
+    m.band(0.0, 0.062, 0.418, 0.426, 0.0175, 0.010, 16, brass()); m.band(0.0, 0.062, 0.492, 0.499, 0.0145, 0.008, 16, brass())
+    for i in 0..4 {
+        let xf = at(0.0, 0.062, 0.0).compose(id().rotated_about(v(0.0, 0.0, 1.0), QUARTER + i.to_f32() * std.f32.HALF_PI))
+        m.cut_at(xf, 0.0042, 0.0010, [q(0.426, 0.008), q(0.440, 0.0225), q(0.452, 0.0225), q(0.510, 0.0105), q(0.496, 0.008)], brass())
+    }
+    // Glass on two mounts, light running up both shoulders.
+    m.turned(0.0, 0.110, [pr(0.0, 0.012), pr(0.0110, 0.012), pr(0.0135, 0.016), pr(0.0135, 0.034), pr(0.0110, 0.042), pr(0.0110, 0.096), pr(0.0150, 0.112), pr(0.0165, 0.118), pr(0.0165, 0.140), pr(0.0150, 0.144), pr(0.0130, 0.144), pr(0.0130, 0.136), pr(0.0, 0.136)], 18, gun_iron())
+    m.turned(0.0, 0.110, [pr(0.0128, 0.137), pr(0.0070, 0.1395), pr(0.0, 0.1405)], 16, lume())
+    m.band(0.0, 0.110, 0.0185, 0.0235, 0.0148, 0.010, 18, brass()); m.band(0.0, 0.110, 0.122, 0.128, 0.0178, 0.012, 18, brass())
+    for z in [0.050f32, 0.086] { m.band(0.0, 0.110, z, z + 0.009, 0.0135, 0.008, 16, brass()); m.bx(v(0.0, 0.0970, z + 0.0045), v(0.0140, 0.0140, 0.0085), 0.0016, gun_iron()) }
+    m.gun_stud(v(0.0, 0.1212, 0.069), v(0.0, 1.0, 0.0), 0.0066, true, nickel())
+    for s in SIDES { m.bx_at(v(0.0034, 0.0040, 0.215), 0.0, at(s * 0.0175, 0.0912, 0.120).yaw(s * -0.028).pitch(0.022), lume()) }
+    m.hull([sec(0.150, 0.0955, 0.014, 0.008, 0.002), sec(0.262, 0.0880, 0.010, 0.008, 0.002)], blued())
+    for i in 0..4 { m.chevron(0.0992 - i.to_f32() * 0.0010, 0.168 + i.to_f32() * 0.016, 0.0062, 0.0026, gun_gilt()) }
+    // Raked magazine.
+    m.cut(0.0290, 0.0036, [q(0.094, 0.030), q(0.092, -0.010), q(0.106, -0.092), q(0.116, -0.104), q(0.166, -0.092), q(0.170, -0.080), q(0.158, -0.010), q(0.158, 0.030)], blued())
+    m.cheeks(0.0146, 0.0020, 0.0006, [q(0.108, 0.006), q(0.118, -0.082), q(0.156, -0.074), q(0.146, 0.006)], ivory())
+    m.cheeks(0.0156, 0.0016, 0.0, [q(0.122, -0.006), q(0.129, -0.068), q(0.134, -0.067), q(0.128, -0.006)], gun_ember())
+    m.cut(0.0320, 0.0020, [q(0.108, -0.090), q(0.106, -0.099), q(0.115, -0.109), q(0.168, -0.097), q(0.172, -0.086)], brass())
+    // Open stock: ivory comb, brass truss, leather heel.
+    m.cut_open(0.0330, 0.0050, [q(-0.098, 0.080), q(-0.150, 0.086), q(-0.250, 0.084), q(-0.258, 0.040), q(-0.254, -0.016), q(-0.236, -0.018), q(-0.150, 0.026), q(-0.098, 0.036)], [q(-0.140, 0.060), q(-0.226, 0.062), q(-0.232, 0.012), q(-0.150, 0.046)], ivory())
+    m.wire([k3(0.0, 0.052, -0.146, 0.0040, 0.0040), k3(0.0, 0.054, -0.190, 0.0040, 0.0040), k3(0.0, 0.020, -0.232, 0.0040, 0.0040)], 8, 4, brass())
+    m.cut(0.0345, 0.0024, [q(-0.112, 0.0835), q(-0.150, 0.0895), q(-0.232, 0.0880), q(-0.232, 0.0790), q(-0.150, 0.0800)], hide())
+    m.cut(0.0360, 0.0038, [q(-0.249, 0.088), q(-0.257, 0.040), q(-0.253, -0.020), q(-0.263, -0.020), q(-0.271, 0.040), q(-0.262, 0.088)], hide())
+    m.studs(0.0200, 0.029, -0.074, 0.0038, true, brass()); m.studs(0.0200, 0.029, 0.070, 0.0038, true, brass()); m.studs(0.0200, 0.040, 0.246, 0.0034, true, brass())
+    m.guard(0.014, 0.074, 0.020, 0.046, brass(), nickel())
+    m.hilt(0.020, 0.115, gun_iron(), hide(), brass(), true)
+    m
+}
+
+/// A caged light, four hoops and a dial you can read from the ceiling.
+fn halo() -> Model {
+    let m = Model.new("w_halo")
+    let enamel = ink(20, 26, 48, 0.18)
+    m.hull([sec(-0.084, 0.058, 0.038, 0.050, 0.014), sec(-0.070, 0.058, 0.056, 0.070, 0.018), sec(0.060, 0.058, 0.064, 0.076, 0.020), sec(0.108, 0.060, 0.056, 0.066, 0.020), sec(0.116, 0.061, 0.044, 0.052, 0.018)], enamel)
+    for z in [-0.066f32, 0.086] { m.hull([sec(z, 0.058, 0.0610, 0.0750, 0.020), sec(z + 0.002, 0.058, 0.0650, 0.0790, 0.021), sec(z + 0.007, 0.058, 0.0650, 0.0790, 0.021), sec(z + 0.009, 0.058, 0.0610, 0.0750, 0.020)], brass()) }
+    m.cheeks(0.0312, 0.0030, 0.0008, [q(-0.050, 0.044), q(-0.034, 0.072), q(0.054, 0.072), q(0.076, 0.044)], blued())
+    for i in 0..5 { m.cheeks(0.0326, 0.0024, 0.0, [q(-0.032 + i.to_f32() * 0.019, 0.0480), q(-0.024 + i.to_f32() * 0.019, 0.0480), q(-0.018 + i.to_f32() * 0.019, 0.0680), q(-0.026 + i.to_f32() * 0.019, 0.0680)], gun_ember()) }
+    // Dial on the roof.
+    m.lathe([pr(0.0, 0.0), pr(0.0290, 0.0), pr(0.0290, 0.007), pr(0.0265, 0.0095), pr(0.0235, 0.0095), pr(0.0225, 0.0070), pr(0.0, 0.0070)], 28, at(0.0, 0.0930, 0.016), brass())
+    m.lathe([pr(0.0225, 0.0), pr(0.0225, 0.0010), pr(0.0170, 0.0010), pr(0.0170, 0.0)], 24, at(0.0, 0.0998, 0.016), gun_ember())
+    m.lathe([pr(0.0172, 0.0), pr(0.0172, 0.0016), pr(0.0, 0.0016)], 20, at(0.0, 0.0998, 0.016), ivory())
+    for i in 0..9 { let a = -2.0 + i.to_f32() * 0.5; m.bx_at(v(0.0014, 0.0016, 0.0050), 0.0, at(a.sin() * 0.0130, 0.1016, 0.016 + a.cos() * 0.0130).yaw(a), ink(20, 16, 18, 0.4)) }
+    m.bx_at(v(0.0020, 0.0018, 0.0180), 0.0, at(0.0, 0.1026, 0.016).yaw(0.7).compose(at(0.0, 0.0, 0.005)), ink(170, 24, 18, 0.3)); m.gun_stud(v(0.0, 0.1020, 0.016), v(0.0, 1.0, 0.0), 0.0032, false, brass())
+    // Coil pack and hoops.
+    for i in 0..4 { let z = 0.112 + i.to_f32() * 0.0125; m.band(0.0, 0.062, z, z + 0.0070, 0.0400 - i.to_f32() * 0.0022, 0.012, 18, copper()) }
+    m.turned(0.0, 0.062, [pr(0.0, 0.110), pr(0.0230, 0.110), pr(0.0230, 0.166), pr(0.0170, 0.176), pr(0.0, 0.176)], 16, gun_iron())
+    for i in 0..4 {
+        let z = 0.190 + i.to_f32() * 0.070
+        let r = 0.056 - i.to_f32() * 0.007
+        m.add_at(bloodshot.mesh_torus(r, 0.0062, 24, 7), at(0.0, 0.062, z).pitch(std.f32.HALF_PI), brass())
+        m.add_at(bloodshot.mesh_torus(r - 0.0066, 0.0018, 20, 4), at(0.0, 0.062, z).pitch(std.f32.HALF_PI), lume())
+        for j in 0..3 { let a = std.f32.HALF_PI + (j.to_f32() + 0.5) * std.f32.TAU / 3.0; m.tube(v(a.cos() * (r - 0.004), 0.062 + a.sin() * (r - 0.004), z), v(a.cos() * 0.012, 0.062 + a.sin() * 0.012, z), 0.0030, 0.0022, 6, ivory()) }
+        m.band(0.0, 0.062, z - 0.006, z + 0.006, 0.0150 - i.to_f32() * 0.0014, 0.004, 14, nickel())
+    }
+    for j in 0..3 {
+        let a = std.f32.HALF_PI + j.to_f32() * std.f32.TAU / 3.0
+        m.tube(v(a.cos() * 0.0560, 0.062 + a.sin() * 0.0560, 0.150), v(a.cos() * 0.0350, 0.062 + a.sin() * 0.0350, 0.412), 0.0042, 0.0034, 7, gun_iron())
+        m.gun_stud(v(a.cos() * 0.0350, 0.062 + a.sin() * 0.0350, 0.412), v(0.0, 0.0, 1.0), 0.0054, false, brass())
+        m.bx_at(v(0.0070, 0.0240, 0.0160), 0.0020, at(0.0, 0.062, 0.146).compose(id().rotated_about(v(0.0, 0.0, 1.0), a - std.f32.HALF_PI)).compose(at(0.0, 0.0480, 0.0)), brass())
+    }
+    m.turned(0.0, 0.062, [pr(0.0080, 0.170), pr(0.0092, 0.215), pr(0.0070, 0.225), pr(0.0080, 0.285), pr(0.0058, 0.295), pr(0.0066, 0.355), pr(0.0046, 0.365), pr(0.0050, 0.424), pr(0.0, 0.432)], 12, gun_ember())
+    // Twin cells for a shoulder.
+    for s in SIDES {
+        m.turned(s * 0.0185, 0.062, [pr(0.0, -0.186), pr(0.0130, -0.186), pr(0.0160, -0.182), pr(0.0160, -0.082), pr(0.0, -0.078)], 14, nickel())
+        for z in [-0.166f32, -0.136, -0.106] { m.tube(v(s * 0.0185, 0.062, z), v(s * 0.0185, 0.062, z + 0.006), 0.0170, 0.0170, 12, gun_ember()); m.band(s * 0.0185, 0.062, z + 0.007, z + 0.012, 0.0182, 0.012, 12, brass()) }
+    }
+    m.cut(0.0280, 0.0040, [q(-0.080, 0.050), q(-0.184, 0.052), q(-0.190, -0.014), q(-0.174, -0.016), q(-0.130, 0.024), q(-0.080, 0.034)], enamel)
+    m.cut(0.0600, 0.0050, [q(-0.186, 0.088), q(-0.190, 0.036), q(-0.188, -0.018), q(-0.200, -0.018), q(-0.206, 0.036), q(-0.200, 0.088)], hide())
+    m.hull([sec(-0.060, 0.022, 0.030, 0.016, 0.004), sec(0.084, 0.022, 0.030, 0.014, 0.004)], gun_iron())
+    m.guard(0.014, 0.072, 0.017, 0.044, brass(), nickel())
+    m.hilt(0.018, 0.115, gun_iron(), hide(), brass(), true)
+    m
+}
+
+/// Doorman's baton: laced grip, stepped collar, a light in a cage.
+fn baton() -> Model {
+    let m = Model.new("w_baton")
+    m.turned(0.0, 0.0, [pr(0.0, -0.110), pr(0.0120, -0.110), pr(0.0190, -0.106), pr(0.0205, -0.100), pr(0.0205, -0.094), pr(0.0165, -0.090), pr(0.0, -0.090)], 12, brass())
+    m.turned(0.0, 0.0, [pr(0.0, -0.094), pr(0.0150, -0.094), pr(0.0160, -0.050), pr(0.0150, 0.0), pr(0.0160, 0.050), pr(0.0150, 0.084), pr(0.0, 0.084)], 14, hide())
+    for i in 0..11 { m.add_at(bloodshot.mesh_torus(0.0148, 0.0034, 14, 5), at(0.0, 0.0, -0.084 + i.to_f32() * 0.0160).pitch(std.f32.HALF_PI + 0.26), hide()) }
+    m.turned(0.0, 0.0, [pr(0.0, 0.080), pr(0.0210, 0.080), pr(0.0260, 0.084), pr(0.0260, 0.090), pr(0.0215, 0.092), pr(0.0215, 0.100), pr(0.0175, 0.102), pr(0.0175, 0.112), pr(0.0140, 0.116), pr(0.0, 0.116)], 18, brass())
+    m.add_at(bloodshot.mesh_lathe_fluted([pr(0.0132, 0.112), pr(0.0124, 0.300)], 60, 10, 0.075), id().pitch(std.f32.HALF_PI), gun_lacquer())
+    m.band(0.0, 0.0, 0.296, 0.304, 0.0158, 0.008, 14, brass()); m.band(0.0, 0.0, 0.308, 0.312, 0.0146, 0.008, 14, nickel())
+    m.turned(0.0, 0.0, [pr(0.0, 0.300), pr(0.0112, 0.300), pr(0.0100, 0.490), pr(0.0, 0.490)], 14, nickel())
+    for i in 0..3 { m.band(0.0, 0.0, 0.360 + i.to_f32() * 0.050, 0.365 + i.to_f32() * 0.050, 0.0126, 0.008, 14, brass()) }
+    for i in 0..7 { m.band(0.0, 0.0, 0.490 + i.to_f32() * 0.0088, 0.4955 + i.to_f32() * 0.0088, 0.0142, 0.006, 14, copper()) }
+    m.turned(0.0, 0.0, [pr(0.0, 0.545), pr(0.0170, 0.548), pr(0.0170, 0.556), pr(0.0130, 0.560), pr(0.0, 0.560)], 14, brass())
+    m.turned(0.0, 0.0, [pr(0.0090, 0.556), pr(0.0135, 0.575), pr(0.0135, 0.610), pr(0.0090, 0.626), pr(0.0, 0.628)], 14, gun_ember())
+    for i in 0..6 {
+        let a = i.to_f32() * std.f32.TAU / 6.0
+        m.wire([k3(a.cos() * 0.0150, a.sin() * 0.0150, 0.552, 0.0022, 0.0022), k3(a.cos() * 0.0185, a.sin() * 0.0185, 0.578, 0.0022, 0.0022), k3(a.cos() * 0.0175, a.sin() * 0.0175, 0.606, 0.0022, 0.0022), k3(a.cos() * 0.0070, a.sin() * 0.0070, 0.632, 0.0022, 0.0022)], 6, 3, brass())
+    }
+    m.turned(0.0, 0.0, [pr(0.0, 0.624), pr(0.0105, 0.626), pr(0.0095, 0.634), pr(0.0040, 0.640), pr(0.0, 0.652)], 12, brass())
+    m
+}
+
+/// Duelling blade: shell, sweeping bow, S quillon, a lit fuller.
+fn rapier() -> Model {
+    let m = Model.new("w_rapier")
+    // Hollow-ground blade: four flat facets to a real point.
+    let steel_ = alloy(226, 230, 240, 0.13)
+    let t = bloodshot.Mesh3D {}
+    let cuts = [v(0.0, 0.0145, 0.096), v(0.0, 0.0125, 0.300), v(0.0, 0.0100, 0.700), v(0.0, 0.0076, 0.900), v(0.0, 0.0001, 0.962)]
+    let thick = [0.0052f32, 0.0046, 0.0036, 0.0028, 0.0001]
+    for i in 0..4 {
+        for f in 0..4 {
+            let sx = if f == 0 || f == 3 { 1.0 } else { -1.0 }
+            let sy = if f < 2 { 1.0 } else { -1.0 }
+            let a = v(sx * thick[i], 0.0, cuts[i].z)
+            let b = v(0.0, sy * cuts[i].y, cuts[i].z)
+            let c = v(sx * thick[i + 1], 0.0, cuts[i + 1].z)
+            let d = v(0.0, sy * cuts[i + 1].y, cuts[i + 1].z)
+            let n = v(sx * cuts[i].y, sy * thick[i], 0.0).unit()
+            let k = t.positions.len()
+            t.vertex(a, n, 0.0, 0.0); t.vertex(b, n, 0.0, 0.0); t.vertex(c, n, 0.0, 0.0); t.vertex(d, n, 0.0, 0.0)
+            if sx * sy > 0.0 { t.triangle(k, k + 1, k + 2); t.triangle(k + 2, k + 1, k + 3) } else { t.triangle(k, k + 2, k + 1); t.triangle(k + 2, k + 3, k + 1) }
+        }
+    }
+    m.add(t, steel_)
+    m.hull([sec(0.110, 0.0, 0.0116, 0.0044, 0.0006), sec(0.500, 0.0, 0.0094, 0.0034, 0.0006), sec(0.860, 0.0, 0.0070, 0.0016, 0.0004)], lume())
+    m.hull([sec(0.094, 0.0, 0.0150, 0.0320, 0.004), sec(0.128, 0.0, 0.0126, 0.0300, 0.004), sec(0.142, 0.0, 0.0090, 0.0180, 0.003)], brass())
+    // Shell: a fluted cup open toward the hand, rolled at the lip.
+    m.add_at(bloodshot.mesh_lathe_fluted([pr(0.0480, 0.064), pr(0.0490, 0.067), pr(0.0420, 0.086), pr(0.0260, 0.098), pr(0.0, 0.102)], 60, 12, 0.030), id().pitch(std.f32.HALF_PI), brass())
+    m.add_at(bloodshot.mesh_lathe_fluted([pr(0.0, 0.096), pr(0.0240, 0.093), pr(0.0395, 0.082), pr(0.0470, 0.064)], 36, 12, 0.030), id().pitch(std.f32.HALF_PI), alloy(120, 84, 40, 0.42))
+    m.add_at(bloodshot.mesh_torus(0.0485, 0.0026, 34, 6), at(0.0, 0.0, 0.0645).pitch(std.f32.HALF_PI), nickel())
+    m.turned(0.0, 0.0, [pr(0.0180, 0.098), pr(0.0180, 0.104), pr(0.0140, 0.107), pr(0.0, 0.107)], 16, nickel())
+    // Bow and quillon.
+    m.wire([k3(0.0, -0.0460, 0.066, 0.0062, 0.0026), k3(0.0, -0.0600, 0.034, 0.0058, 0.0024), k3(0.0, -0.0600, -0.024, 0.0052, 0.0024), k3(0.0, -0.0430, -0.074, 0.0046, 0.0024), k3(0.0, -0.0120, -0.102, 0.0044, 0.0024)], 8, 6, brass())
+    m.wire([k3(0.0, -0.0540, 0.050, 0.0036, 0.0022), k3(0.0240, -0.0420, 0.022, 0.0034, 0.0022), k3(0.0340, -0.0160, 0.044, 0.0032, 0.0022), k3(0.0380, 0.0020, 0.078, 0.0030, 0.0022)], 7, 5, brass())
+    m.wire([k3(-0.0820, 0.0180, 0.052, 0.0030, 0.0030), k3(-0.0600, 0.0110, 0.074, 0.0038, 0.0038), k3(0.0, 0.0, 0.080, 0.0050, 0.0050), k3(0.0600, -0.0110, 0.086, 0.0038, 0.0038), k3(0.0820, -0.0180, 0.108, 0.0030, 0.0030)], 8, 5, brass())
+    for s in SIDES { m.add_at(bloodshot.Mesh3D.icosphere(0.0066, 1), at(s * 0.0825, s * -0.0185, 0.080 + s * 0.029), brass()) }
+    // Wire-bound grip.
+    m.turned(0.0, 0.0, [pr(0.0, -0.090), pr(0.0120, -0.090), pr(0.0148, -0.050), pr(0.0156, -0.006), pr(0.0140, 0.050), pr(0.0126, 0.082), pr(0.0, 0.082)], 14, of(K_LEATHER, ink(46, 12, 16, 0.34)))
+    for i in 0..13 { let z = -0.080 + i.to_f32() * 0.0125; m.add_at(bloodshot.mesh_torus(0.0124 + 0.0030 * (1.0 - (z + 0.006).abs() * 8.0), 0.0018, 14, 5), at(0.0, 0.0, z).pitch(std.f32.HALF_PI + 0.20), if i % 2 == 0 { brass() } else { nickel() }) }
+    m.turned(0.0, 0.0, [pr(0.0, -0.132), pr(0.0060, -0.129), pr(0.0080, -0.124), pr(0.0170, -0.116), pr(0.0195, -0.106), pr(0.0150, -0.096), pr(0.0130, -0.090), pr(0.0, -0.088)], 10, brass())
+    m
+}
+
+/// House cue: laced butt, inlaid points, ivory ferrule, blue chalk.
+fn cue() -> Model {
+    let m = Model.new("w_cue")
+    let oxblood = ink(74, 14, 14, 0.16)
+    let maple = of(K_WOOD, ink(222, 180, 120, 0.24))
+    m.turned(0.0, 0.0, [pr(0.0, -0.352), pr(0.0120, -0.352), pr(0.0165, -0.346), pr(0.0172, -0.336), pr(0.0172, -0.326), pr(0.0, -0.326)], 14, hide())
+    m.turned(0.0, 0.0, [pr(0.0, -0.330), pr(0.0186, -0.330), pr(0.0182, -0.110), pr(0.0168, 0.096), pr(0.0, 0.096)], 20, oxblood)
+    m.turned(0.0, 0.0, [pr(0.0, -0.180), pr(0.0186, -0.180), pr(0.0192, -0.176), pr(0.0178, 0.036), pr(0.0172, 0.040), pr(0.0, 0.040)], 16, hide())
+    for i in 0..13 { m.add_at(bloodshot.mesh_torus(0.0181 - i.to_f32() * 0.00009, 0.0018, 14, 4), at(0.0, 0.0, -0.168 + i.to_f32() * 0.0160).pitch(std.f32.HALF_PI + 0.22), ink(150, 132, 100, 0.7)) }
+    for z in [-0.318f32, -0.196, 0.044] { m.band(0.0, 0.0, z, z + 0.005, 0.0196, 0.012, 18, brass()); m.band(0.0, 0.0, z + 0.006, z + 0.010, 0.0192, 0.012, 18, ivory()) }
+    // Points let into the butt and the forearm.
+    for i in 0..6 {
+        let xf = id().rotated_about(v(0.0, 0.0, 1.0), i.to_f32() * std.f32.TAU / 6.0)
+        m.add_at(bloodshot.Mesh3D.extrude_polygon([bloodshot.pt2(-0.0060, -0.300), bloodshot.pt2(0.0060, -0.300), bloodshot.pt2(0.0, -0.206)], [], bloodshot.ExtrudeOptions { depth: 0.0040, bevel: 0.0006 }), xf.compose(at(0.0, 0.0170, 0.0).pitch(std.f32.HALF_PI)), if i % 2 == 0 { ivory() } else { brass() })
+        m.add_at(bloodshot.Mesh3D.extrude_polygon([bloodshot.pt2(-0.0052, 0.112), bloodshot.pt2(0.0052, 0.112), bloodshot.pt2(0.0, if i % 2 == 0 { 0.290 } else { 0.220 })], [], bloodshot.ExtrudeOptions { depth: 0.0050, bevel: 0.0004 }), xf.compose(at(0.0, 0.0128, 0.0).pitch(std.f32.HALF_PI - 0.012)), if i % 2 == 0 { oxblood } else { gun_lacquer() })
+    }
+    m.turned(0.0, 0.0, [pr(0.0, 0.080), pr(0.0184, 0.080), pr(0.0190, 0.083), pr(0.0190, 0.090), pr(0.0170, 0.092), pr(0.0170, 0.099), pr(0.0184, 0.101), pr(0.0184, 0.108), pr(0.0160, 0.111), pr(0.0, 0.111)], 18, brass())
+    m.turned(0.0, 0.0, [pr(0.0, 0.106), pr(0.0154, 0.106), pr(0.0126, 0.400), pr(0.0098, 0.700), pr(0.0082, 0.886), pr(0.0, 0.886)], 16, maple)
+    m.band(0.0, 0.0, 0.880, 0.884, 0.0092, 0.004, 14, brass())
+    m.turned(0.0, 0.0, [pr(0.0, 0.883), pr(0.0084, 0.883), pr(0.0080, 0.912), pr(0.0, 0.912)], 14, ivory())
+    m.turned(0.0, 0.0, [pr(0.0080, 0.911), pr(0.0080, 0.916), pr(0.0050, 0.921), pr(0.0, 0.922)], 14, ink(38, 96, 150, 0.9))
+    m
+}
+
+const BOW: f32 = 0.62
+/// A point on the shield's curve: angle round, height, and distance proud of the plate.
+fn bow(a: f32, y: f32, out: f32) -> bloodshot.V3 { v(a.sin() * (BOW + out), y, a.cos() * (BOW + out) - BOW) }
+/// Curved plate between two angles, heights and depths, chamfered on the outer edge.
+fn Model.bow_plate(mut m: Model, a0: f32, a1: f32, y0: f32, y1: f32, r0: f32, r1: f32, segs: u64, p: Paint) {
+    let t = bloodshot.Mesh3D {}
+    let e = fmin((r1 - r0) * 0.45, (y1 - y0) * 0.3)
+    let ea = e / BOW
+    // Section up the plate: back, bottom edge, chamfer, face, chamfer, top edge.
+    let rows = [(r0, y1, 0.0f32), (r0, y0, 0.0), (r1 - e, y0, 0.0), (r1, y0 + e, 1.0), (r1, y1 - e, 1.0), (r1 - e, y1, 0.0), (r0, y1, 0.0)]
+    for k in 0..6 {
+        let a = rows[k]
+        let b = rows[k + 1]
+        let flat = v(0.0, b.0 - a.0, a.1 - b.1).unit()
+        for i in 0..segs {
+            let u0 = i.to_f32() / segs.to_f32()
+            let u1 = (i + 1).to_f32() / segs.to_f32()
+            let base = t.positions.len()
+            for (r, u) in [(a, u0), (a, u1), (b, u0), (b, u1)] {
+                let g = mixf(a0 + ea * r.2, a1 - ea * r.2, u)
+                t.vertex(bow(g, r.1, r.0), v(g.sin() * flat.z, flat.y, g.cos() * flat.z).mul(-1.0), 0.0, 0.0)
+            }
+            t.triangle(base, base + 1, base + 2); t.triangle(base + 2, base + 1, base + 3)
+        }
+    }
+    for s in 0..2 {
+        let g0 = if s == 0 { a0 } else { a1 }
+        let gi = if s == 0 { a0 + ea } else { a1 - ea }
+        let side = if s == 0 { -1.0 } else { 1.0 }
+        let n = v(g0.cos() * side, 0.0, 0.0 - g0.sin() * side)
+        let base = t.positions.len()
+        for c in [bow(g0, y0, r0), bow(g0, y0, r1 - e), bow(g0, y1, r1 - e), bow(g0, y1, r0)] { t.vertex(c, n, 0.0, 0.0) }
+        for c in [bow(g0, y0, r1 - e), bow(gi, y0 + e, r1), bow(gi, y1 - e, r1), bow(g0, y1, r1 - e)] { t.vertex(c, n.add(v(g0.sin(), 0.0, g0.cos())).unit(), 0.0, 0.0) }
+        for f in [base, base + 4] {
+            if s == 1 { t.triangle(f, f + 2, f + 1); t.triangle(f, f + 3, f + 2) } else { t.triangle(f, f + 1, f + 2); t.triangle(f, f + 2, f + 3) }
+        }
+    }
+    m.add(t, p)
+}
+/// Raised line drawn on the curve.
+fn Model.inlay(mut m: Model, a0: f32, y0: f32, a1: f32, y1: f32, out: f32, w: f32, steps: u64, p: Paint) {
+    let ks: Vec<bloodshot.Sweep3D> = []
+    for i in 0..steps + 1 { let u = i.to_f32() / steps.to_f32(); ks.push(bloodshot.section3d(bow(mixf(a0, a1, u), mixf(y0, y1, u), out), w, w * 0.6)) }
+    let t = bloodshot.Mesh3D {}
+    t.sweep(ks, v(1.0, 0.0, 0.0), 6, 1)
+    m.add(t, p)
+}
+
+/// Door shield: a curved face with a sunrise on it, a barred slot, and a light bar. The face is +Z.
+fn shield() -> Model {
+    let m = Model.new("w_shield")
+    let face = Paint { metal: 0.55, ..ink(74, 80, 104, 0.34) }
+    let dark = Paint { metal: 0.55, ..ink(38, 40, 62, 0.36) }
+    let wide = 0.640
+    m.bow_plate(-0.560, 0.560, -0.550, -0.480, -0.010, 0.010, 14, face)
+    m.bow_plate(0.0 - wide, wide, -0.482, 0.160, -0.010, 0.010, 18, face)
+    m.bow_plate(0.0 - wide, -0.420, 0.158, 0.352, -0.010, 0.010, 4, face); m.bow_plate(0.420, wide, 0.158, 0.352, -0.010, 0.010, 4, face)
+    m.bow_plate(0.0 - wide, wide, 0.350, 0.440, -0.010, 0.010, 18, face)
+    m.bow_plate(-0.500, 0.500, 0.438, 0.490, -0.010, 0.010, 14, face); m.bow_plate(-0.330, 0.330, 0.488, 0.540, -0.010, 0.010, 10, face)
+    // Second skin, stepped in from the edge.
+    m.bow_plate(-0.540, 0.540, -0.440, 0.020, 0.009, 0.017, 16, dark); m.bow_plate(-0.500, 0.500, -0.500, -0.440, 0.009, 0.015, 14, dark)
+    m.bow_plate(-0.540, 0.540, 0.378, 0.420, 0.009, 0.016, 16, dark)
+    // Edges in brass.
+    for s in SIDES {
+        for e in [(0.640f32, -0.482f32, 0.640f32, 0.440f32), (0.560, -0.482, 0.644, -0.482), (0.560, -0.550, 0.560, -0.478), (0.500, 0.440, 0.644, 0.440), (0.500, 0.436, 0.500, 0.490), (0.330, 0.490, 0.504, 0.490), (0.330, 0.486, 0.330, 0.540)] { m.inlay(s * e.0, e.1, s * e.2, e.3, 0.0, 0.0090, 2, gun_gilt()) }
+    }
+    m.inlay(-0.560, -0.550, 0.560, -0.550, 0.0, 0.0090, 14, gun_gilt()); m.inlay(-0.330, 0.540, 0.330, 0.540, 0.0, 0.0090, 9, gun_gilt())
+    // Sunrise.
+    for i in 0..11 {
+        let a = -1.32 + i.to_f32() * 0.264
+        let far = fmin(0.400 / fmax(a.cos(), 0.05), 0.300 / fmax(a.sin().abs(), 0.05))
+        let r1 = fmin(far, if i % 2 == 0 { 0.390 } else { 0.310 })
+        m.inlay(a.sin() * 0.105 / BOW, -0.410 + a.cos() * 0.105, a.sin() * r1 / BOW, -0.410 + a.cos() * r1, 0.018, if i % 2 == 0 { 0.0100 } else { 0.0060 }, 4, gun_gilt())
+    }
+    for r in [0.060f32, 0.088] {
+        for i in 0..9 { let a = -1.571 + i.to_f32() * 0.349; let b = a + 0.349; m.inlay(a.sin() * r / BOW, -0.410 + a.cos() * r, b.sin() * r / BOW, -0.410 + b.cos() * r, 0.018, 0.0062, 1, if r > 0.07 { gun_gilt() } else { nickel() }) }
+    }
+    m.inlay(-0.500, -0.413, 0.500, -0.413, 0.018, 0.0075, 12, gun_gilt())
+    // Light bar in its housing.
+    m.bow_plate(-0.600, 0.600, 0.062, 0.128, 0.009, 0.024, 18, gun_iron())
+    m.bow_plate(-0.565, 0.565, 0.084, 0.106, 0.020, 0.0275, 18, lume())
+    m.bow_plate(-0.585, 0.585, 0.107, 0.113, 0.020, 0.030, 18, brass()); m.bow_plate(-0.585, 0.585, 0.077, 0.083, 0.020, 0.030, 18, brass())
+    for i in 0..5 { let a = -0.480 + i.to_f32() * 0.240; m.bow_plate(a - 0.010, a + 0.010, 0.072, 0.118, 0.022, 0.033, 1, brass()) }
+    // Slot: framed, with bars to look between.
+    m.bow_plate(-0.450, 0.450, 0.158, 0.180, -0.014, 0.020, 14, gun_iron()); m.bow_plate(-0.450, 0.450, 0.332, 0.354, -0.014, 0.020, 14, gun_iron())
+    m.bow_plate(-0.450, -0.412, 0.170, 0.342, -0.014, 0.020, 1, gun_iron()); m.bow_plate(0.412, 0.450, 0.170, 0.342, -0.014, 0.020, 1, gun_iron())
+    for i in 0..7 { let a = -0.330 + i.to_f32() * 0.110; m.tube(bow(a, 0.172, 0.004), bow(a, 0.340, 0.004), 0.0052, 0.0052, 7, nickel()) }
+    m.inlay(-0.415, 0.256, 0.415, 0.256, 0.010, 0.0060, 10, nickel())
+    // Rivets round the rim.
+    for i in 0..9 { let a = -0.520 + i.to_f32() * 0.130; for y in [-0.462f32, 0.396] { m.gun_stud(bow(a, y, 0.0165), v(a.sin(), 0.0, a.cos()), 0.0088, false, nickel()) } }
+    for i in 0..5 { let y = -0.390 + i.to_f32() * 0.100; for a in [-0.590f32, 0.590] { m.gun_stud(bow(a, y, 0.0105), v(a.sin(), 0.0, a.cos()), 0.0088, false, nickel()) } }
+    for y in [0.200f32, 0.255, 0.310] { for a in [-0.545f32, 0.545] { m.gun_stud(bow(a, y, 0.0105), v(a.sin(), 0.0, a.cos()), 0.0110, true, brass()) } }
+    // Behind: a bar for the fist, a strap for the forearm, a pad between.
+    m.stroke([v(0.0, -0.090, -0.022), v(0.0, -0.090, -0.070), v(0.0, 0.050, -0.070), v(0.0, 0.050, -0.022)], 0.0110, 8, gun_iron())
+    m.tube(v(0.0, -0.070, -0.070), v(0.0, 0.030, -0.070), 0.0160, 0.0160, 10, hide())
+    m.bow_plate(-0.300, 0.300, -0.200, -0.110, -0.034, -0.009, 8, hide()); m.bow_plate(0.180, 0.260, -0.160, 0.060, -0.060, -0.046, 2, hide())
+    m
+}
+
+pub fn armory() -> Vec<Model> {
+    [kite(), magistrate(), hornet(), verdict(), lancer(), halo(), baton(), rapier(), cue(), shield()]
+}

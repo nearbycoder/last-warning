@@ -1,0 +1,38 @@
+/// `lw_assets OUT_DIR GROUP`: writes GROUP.glb, where GROUP is set, arms, or a cast member.
+namespace lw_assets
+
+fn report(m: Model) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("  ${m.name}: ${m.tris()} tris, ${m.pos.len()} verts") }
+
+fn save(out: str, name: str, models: [Model]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let tris: u64 = 0
+    for m in models { report(m); tris += m.tris() }
+    std.sys.Fs.write(std.path.join(out, "$name.glb"), write_glb(models))?
+    std.sys.Stdio.eprintln("$name.glb: ${models.len()} meshes, $tris tris")
+}
+
+/// Groups build independently so tools/assets.sh can run them as parallel processes.
+fn make(out: str, group: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, bloodshot.Error } {
+    if group == "set" { save(out, "set", set_pieces()?)?; return } // furniture brings its own simpler versions
+    if group == "arms" {
+        let all = armory()
+        let far: Vec<Model> = []
+        for m in all { far.push(m.far("mid", 0.34)); far.push(m.far("lod", 0.11)) }
+        for m in move far { all.push(move m) }
+        save(out, "arms", all)?
+        return
+    }
+    for c in cast() {
+        if c.0 == group { save(out, c.0, person(c.0, c.1)?)? }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() < 2 { std.sys.Stdio.eprintln("usage: lw_assets OUT_DIR GROUP"); return 2 }
+        try { make(args[0], args[1])?; 0 } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("asset export failed: $path"); 1 }
+            bloodshot.Error { detail, .. } => { std.sys.Stdio.eprintln("asset export failed: $detail"); 1 }
+        }
+    }
+}

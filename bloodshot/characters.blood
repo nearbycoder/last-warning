@@ -1,0 +1,669 @@
+/// Dressing the cast: every garment is meshed once, thinned to three levels of detail, shaded with occlusion
+/// measured against the whole outfit, and bound to the shared skeleton. Hair, eyes and fittings are built
+/// directly and pinned on.
+namespace lw_assets
+
+// ── skinning ────────────────────────────────────────────────────────────────────────────────────────
+
+fn joint(b: u64) -> bloodshot.V3 { v(skel.BIND[b * 3], skel.BIND[b * 3 + 1], skel.BIND[b * 3 + 2]) }
+fn tip(b: u64) -> bloodshot.V3 { v(skel.TIP[b * 3], skel.TIP[b * 3 + 1], skel.TIP[b * 3 + 2]) }
+
+fn rigid(b: u64) -> Skin { Skin { j: [b.to_u8(), 0, 0, 0], w: [1.0, 0.0, 0.0, 0.0] } }
+
+fn bind(p: bloodshot.V3, bones: [u64; 4], sharp: f32) -> Skin {
+    let w: [f32; 4] = [0.0; 4]
+    let sum: f32 = 0.0
+    for i in 0..4 {
+        let d = seg_dist(p, joint(bones[i]), tip(bones[i])) + 0.012
+        w[i] = std.f32.pow(1.0 / d, sharp)
+        sum += w[i]
+    }
+    for i in 0..4 { w[i] = w[i] / sum }
+    Skin { j: [bones[0].to_u8(), bones[1].to_u8(), bones[2].to_u8(), bones[3].to_u8()], w }
+}
+
+/// The head of a sleeve belongs to the arm alone. Sharing it with the chest makes it shrink as the arm comes up.
+fn sleeve(p: bloodshot.V3, left: bool) -> Skin {
+    let s = if left { bind(p, [skel.CHEST, skel.ARM_L, skel.FORE_L, skel.HAND_L], 6.0) } else { bind(p, [skel.CHEST, skel.ARM_R, skel.FORE_R, skel.HAND_R], 6.0) }
+    Skin { j: s.j, w: [0.0, s.w[0] + s.w[1], s.w[2], s.w[3]] }
+}
+fn skin_of(piece: Piece, p: bloodshot.V3) -> Skin {
+    let left = p.x > 0.0
+    match piece {
+        .Head | .Neck => if p.y > 1.545 { rigid(skel.HEAD) } else {
+            let t = ramp(1.48, 1.545, p.y)
+            Skin { j: [3, 2, 0, 0], w: [t, 1.0 - t, 0.0, 0.0] }
+        }
+        .Hair => if p.y > 1.60 { rigid(skel.HEAD) } else {
+            let t = ramp(1.36, 1.60, p.y)
+            Skin { j: [3, 2, 0, 0], w: [t, 1.0 - t, 0.0, 0.0] }
+        }
+        .Frames | .Lenses | .Mask | .Helmet | .Visor | .Lips | .Brows => rigid(skel.HEAD)
+        .Shoes | .Soles => rigid(if left { skel.FOOT_L } else { skel.FOOT_R })
+        .Hands | .Cuffs => rigid(if left { skel.HAND_L } else { skel.HAND_R })
+        .Sleeves | .Stripe => if piece == Piece.Stripe && p.x.abs() < 0.16 { rigid(skel.CHEST) } else { sleeve(p, left) }
+        .Trousers => if left { bind(p, [skel.HIPS, skel.THIGH_L, skel.SHIN_L, skel.THIGH_R], 5.0) } else { bind(p, [skel.HIPS, skel.THIGH_R, skel.SHIN_R, skel.THIGH_L], 5.0) }
+        .Pauldrons => if p.x.abs() > 0.40 { rigid(if left { skel.FORE_L } else { skel.FORE_R }) } else {
+            Skin { j: [skel.CHEST.to_u8(), (if left { skel.ARM_L } else { skel.ARM_R }).to_u8(), 0, 0], w: [0.62, 0.38, 0.0, 0.0] }
+        }
+        .Greaves => rigid(if p.y > 0.575 { if left { skel.THIGH_L } else { skel.THIGH_R } } else if p.y > 0.10 { if left { skel.SHIN_L } else { skel.SHIN_R } } else if left { skel.FOOT_L } else { skel.FOOT_R })
+        .Breast | .Pack | .Stand => rigid(skel.CHEST)
+        .Skirt => {
+            let hip = ramp(0.90, 1.0, p.y)
+            let low = ramp(0.76, 0.58, p.y)
+            let leg = ramp(-0.06, 0.13, p.z) * 0.7
+            let th = if left { skel.THIGH_L } else { skel.THIGH_R }
+            let t1 = if left { skel.TAIL_L } else { skel.TAIL_R }
+            let t2 = if left { skel.TAIL_L2 } else { skel.TAIL_R2 }
+            let rest = (1.0 - hip) * (1.0 - leg)
+            Skin { j: [0, th.to_u8(), t1.to_u8(), t2.to_u8()], w: [hip, (1.0 - hip) * leg, rest * (1.0 - low), rest * low] }
+        }
+        _ => {
+            // Torso shells: spine chain, with shoulders pulled a little by the arms.
+            let t2 = ramp(1.12, 1.30, p.y)
+            let t1 = ramp(0.94, 1.10, p.y) * (1.0 - t2)
+            let arm = 0.22 * ramp(0.13, 0.21, p.x.abs()) * ramp(1.30, 1.42, p.y)
+            Skin { j: [0, 1, 2, (if left { skel.ARM_L } else { skel.ARM_R }).to_u8()], w: [1.0 - t1 - t2, t1, t2 * (1.0 - arm), t2 * arm] }
+        }
+    }
+}
+
+// ── cloth, leather, skin ────────────────────────────────────────────────────────────────────────────
+
+fn dim(p: Paint, k: f32) -> Paint { Paint { r: p.r * k, g: p.g * k, b: p.b * k, ..p } }
+fn mixp(a: Paint, b: Paint, t: f32) -> Paint { Paint { r: mixf(a.r, b.r, t), g: mixf(a.g, b.g, t), b: mixf(a.b, b.b, t), rough: mixf(a.rough, b.rough, t), ..a } }
+
+fn stuff(piece: Piece, k: Look) -> u8 {
+    match piece {
+        .Head | .Neck => K_SKIN
+        .Hair | .Brows => if piece == Piece.Hair && k.hair == 4 { K_CLOTH } else { K_HAIR }
+        .Tie | .Lapel => K_SILK
+        .Shoes | .Strap => K_LEATHER
+        .Sash => if k.mask { K_SILK } else { K_LEATHER }
+        .Hands => if k.glove.r > 0.2 { K_SKIN } else { K_LEATHER }
+        .Mask => K_WAX
+        .Lips | .Frames | .Lenses | .Visor | .Breast | .Lames | .Pauldrons | .Greaves | .Helmet | .Soles | .Stripe | .Pack => K_PLAIN
+        _ => K_CLOTH
+    }
+}
+fn shade(piece: Piece, k: Look, p: bloodshot.V3, n: bloodshot.V3) -> Paint {
+    let q = colour(piece, k, p, n)
+    // Linings are silk; anything metal keeps the plain metal treatment.
+    let kind = if q.metal > 0.5 || q.emit > 0.5 { K_PLAIN } else if (piece == Piece.Skirt || piece == Piece.Stand) && q.r == k.lining.r && q.g == k.lining.g { K_SILK } else { stuff(piece, k) }
+    of(kind, q)
+}
+fn plate(k: Look) -> Paint { Paint { rough: 0.36, metal: 0.62, ..k.coat } }
+fn colour(piece: Piece, k: Look, p: bloodshot.V3, n: bloodshot.V3) -> Paint {
+    let m = mirror(p)
+    match piece {
+        .Head | .Neck => {
+            if k.armor { return ink(16, 16, 19, 0.8) }
+            // Blood under the skin at the nose, ears and cheeks; shadow round the eyes; a day's beard.
+            let c = k.skin
+            let flush = fmax(ramp(0.030, 0.0, m.sub(v(0.046, 1.640, 0.062)).length()) * 0.6, fmax(ramp(0.020, 0.004, p.sub(v(0.0, 1.634, 0.104)).length()), ramp(0.076, 0.084, m.x)))
+            c = Paint { r: c.r * (1.0 + 0.06 * flush), g: c.g * (1.0 - 0.26 * flush), b: c.b * (1.0 - 0.24 * flush), ..c }
+            let hollow = ramp(0.024, 0.010, m.sub(v(0.030, 1.665, 0.078)).length())
+            c = Paint { r: c.r * (1.0 - 0.34 * hollow), g: c.g * (1.0 - 0.44 * hollow), b: c.b * (1.0 - 0.34 * hollow), ..c }
+            let beard = fmax(ramp(1.612, 1.590, p.y), ramp(0.012, 0.004, (p.y - 1.617).abs())) * ramp(-0.01, 0.02, p.z) * ramp(1.535, 1.560, p.y)
+            // Clipped hair below the hairline at the neck, fading into skin.
+            let clipped = if k.hair == 4 { 0.0 } else { 0.72 * ramp(1.594, 1.626, p.y) * ramp(0.004, -0.026, p.z) }
+            mixp(mixp(c, dim(k.hair_c, 0.5), k.stubble * beard), dim(k.hair_c, 0.8), clipped)
+        }
+        .Lips => Paint { r: k.skin.r * 0.72, g: k.skin.g * (if k.lip > 1.1 { 0.36 } else { 0.47 }), b: k.skin.b * (if k.lip > 1.1 { 0.40 } else { 0.50 }), rough: 0.34, ..k.skin }
+        .Brows => dim(k.hair_c, if k.hair == 1 { 0.55 } else { 0.8 })
+        .Hair => if k.hair == 4 {
+            if p.y < 1.700 && (p.z < 0.06) { ink(24, 20, 20, 0.5) } else if n.y < -0.4 { dim(k.hair_c, 0.35) } else { k.hair_c }
+        } else { k.hair_c }
+        .Shirt | .Cuffs | .Collar => k.shirt
+        .Tie => {
+            // Fine diagonal stripe.
+            let s = ((p.x + p.y) * 330.0).sin()
+            if s > 0.55 { dim(k.tie_c, 1.55) } else { k.tie_c }
+        }
+        .Jacket | .Flaps => k.coat
+        .Lapel => Paint { rough: 0.30, ..dim(k.coat, if k.coat.r > 0.4 { 0.82 } else { 1.9 }) }
+        .Stand => {
+            let q = v(p.x, 0.0, p.z + 0.014)
+            if k.hem > 0.0 && n.dot(q) < 0.0 { k.lining } else if k.sport { dim(k.coat, 0.35) } else { k.coat }
+        }
+        .Skirt => if (p.x * p.x + p.z * p.z * 1.5).sqrt() < skirt_r(p, k.bulk, k.hem) { k.lining } else { k.coat }
+        .Sleeves => if k.vest { k.shirt } else { k.coat }
+        .Stripe => k.trim
+        .Hands => k.glove
+        .Trousers => k.trouser
+        .Shoes => if k.sport && poly([-0.060, 0.030, -0.010, 0.074, 0.040, 0.060, 0.090, 0.040, 0.060, 0.026], p.z, p.y) < 0.0 { ink(30, 34, 44, 0.5) } else { k.shoe }
+        .Soles => if k.sport && !k.armor { if p.y < 0.012 { ink(20, 22, 26, 0.8) } else { ink(236, 238, 240, 0.6) } } else { ink(26, 17, 12, 0.5) }
+        .Frames => alloy(196, 160, 96, 0.22)
+        .Lenses => ink(5, 5, 8, 0.04)
+        .Mask => ink(236, 230, 220, 0.20)
+        .Helmet => if p.y > 1.7560 && m.x < 0.0125 { k.trim } else { plate(k) }
+        .Visor => glow(255, 150, 60)
+        .Breast | .Lames | .Pauldrons | .Greaves => plate(k)
+        .Sash => if k.mask { ink(120, 14, 30, 0.4) } else { ink(20, 15, 14, 0.30) }
+        .Strap => ink(26, 26, 32, 0.45)
+        .Pack => if k.armor { Paint { rough: 0.42, metal: 0.55, ..dim(k.coat, 0.55) } } else { ink(40, 44, 56, 0.42) }
+    }
+}
+
+// ── outfit builder ──────────────────────────────────────────────────────────────────────────────────
+
+struct Outfit { hi: Model, mid: Model, low: Model, all: Vec<Wear>, k: Look }
+
+/// Limbs slide against the trunk. Shade baked where they touch at rest would travel with them, so it only counts a little.
+fn limb(p: Piece) -> bool { match p { .Sleeves | .Cuffs | .Hands | .Trousers | .Greaves | .Shoes | .Soles | .Stripe => true, _ => false } }
+/// How open the air is above a point: 1 in the clear, towards 0 in a seam.
+fn Outfit.open(o: Outfit, piece: Piece, p: bloodshot.V3, n: bloodshot.V3) -> f32 {
+    let reach: [f32; 3] = [0.0045, 0.0130, 0.0320]
+    let gain: [f32; 3] = [0.30, 0.38, 0.32]
+    let dark: f32 = 0.0
+    let brush: f32 = 0.0
+    for i in 0..3 {
+        let q = p.add(n.mul(reach[i]))
+        let d = reach[i]
+        let e = reach[i]
+        for w in o.all { if limb(w.piece) == limb(piece) { d = fmin(d, wear_dist(w, q)) } else { e = fmin(e, wear_dist(w, q)) } }
+        dark += gain[i] * sat(1.0 - d / reach[i])
+        brush += gain[i] * sat(1.0 - e / reach[i])
+    }
+    1.0 - fmax(dark, brush * 0.22)
+}
+fn hush(p: Paint, open: f32) -> Paint { if p.emit > 0.5 { p } else { dim(p, 0.34 + 0.66 * open) } }
+
+fn lay(mut m: Model, mesh: bloodshot.Mesh3D, o: [f32], paint: (bloodshot.V3, bloodshot.V3) -> Paint, skin: bloodshot.V3 -> Skin) {
+    let base = m.pos.len().to_u32()
+    for i in 0..mesh.positions.len() {
+        let p = mesh.positions[i]
+        let n = mesh.normals[i]
+        m.pos.push(p)
+        m.nor.push(n)
+        m.paint.push(hush(paint(p, n), o[i]))
+        m.skin.push(skin(p))
+    }
+    for k in mesh.indices { m.idx.push(base + k) }
+}
+fn Outfit.air(o: Outfit, piece: Piece, mesh: bloodshot.Mesh3D) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..mesh.positions.len() { out.push(o.open(piece, mesh.positions[i], mesh.normals[i])) }
+    out
+}
+
+/// Mesh one garment and hang it at each level of detail.
+fn Outfit.wear(mut o: Outfit, piece: Piece, lo: bloodshot.V3, hi: bloodshot.V3, cell: f32, tris: u32, share: f32, crease: f32) needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let k = o.k
+    let w = Wear { piece, k }
+    let raw = cast_field(w, lo, hi, cell)?
+    let a = thin(raw, w, tris, crease, 0.0012)
+    let oa = o.air(piece, a)
+    lay(mut o.hi, a, oa.view_of(), { p, n => shade(piece, k, rest(piece, p), n) }, { p => skin_of(piece, rest(piece, p)) })
+    let b = thin(a, w, (tris.to_f32() * share).to_u32(), crease, 0.0020)
+    let ob = o.air(piece, b)
+    lay(mut o.mid, b, ob.view_of(), { p, n => shade(piece, k, rest(piece, p), n) }, { p => skin_of(piece, rest(piece, p)) })
+    let c = thin(b, w, (tris.to_f32() * share * 0.36).to_u32(), crease, 0.0030)
+    let oc = o.air(piece, c)
+    lay(mut o.low, c, oc.view_of(), { p, n => shade(piece, k, rest(piece, p), n) }, { p => skin_of(piece, rest(piece, p)) })
+}
+/// Pin a ready-made part, given in anatomical space. `far` is how many levels of detail keep it.
+fn Outfit.pin(mut o: Outfit, mesh: bloodshot.Mesh3D, far: u32, piece: Piece, paint: Paint) {
+    let g = bloodshot.Mesh3D {}
+    for i in 0..mesh.positions.len() { g.vertex(grown(piece, mesh.positions[i]), mesh.normals[i], 0.0, 0.0) }
+    for i in mesh.indices { g.indices.push(i) }
+    let open = o.air(piece, g)
+    lay(mut o.hi, g, open.view_of(), { _, _ => paint }, { p => skin_of(piece, rest(piece, p)) })
+    if far > 1 { lay(mut o.mid, g, open.view_of(), { _, _ => paint }, { p => skin_of(piece, rest(piece, p)) }) }
+    if far > 2 { lay(mut o.low, g, open.view_of(), { _, _ => paint }, { p => skin_of(piece, rest(piece, p)) }) }
+}
+
+/// A frame on the surface of a garment: `y` out of the cloth, `z` up.
+struct Seat { o: bloodshot.V3, x: bloodshot.V3, y: bloodshot.V3, z: bloodshot.V3 }
+fn seat_on(w: Wear, from: bloodshot.V3, dir: bloodshot.V3, reach: f32) -> Seat {
+    let q = w
+    let t = reach
+    // March in from outside.
+    let s: f32 = 0.0
+    for _ in 0..90 { let d = wear_field(q, from.add(dir.mul(s))); if d < 0.0002 { break }; s += d * 0.7; if s > reach { break } }
+    t = fmin(s, reach)
+    let o = from.add(dir.mul(t))
+    let h: f32 = 0.0015
+    let n = v(wear_field(q, o.add(v(h, 0.0, 0.0))) - wear_field(q, o.sub(v(h, 0.0, 0.0))), wear_field(q, o.add(v(0.0, h, 0.0))) - wear_field(q, o.sub(v(0.0, h, 0.0))), wear_field(q, o.add(v(0.0, 0.0, h))) - wear_field(q, o.sub(v(0.0, 0.0, h)))).unit()
+    let up = if n.y.abs() > 0.9 { v(0.0, 0.0, 1.0) } else { v(0.0, 1.0, 0.0) }
+    let x = up.cross(n).unit()
+    Seat { o, x, y: n, z: n.cross(x).mul(-1.0).unit() }
+}
+fn Seat.put(s: Seat, mesh: bloodshot.Mesh3D) -> bloodshot.Mesh3D {
+    let g = bloodshot.Mesh3D {}
+    for i in 0..mesh.positions.len() {
+        let p = mesh.positions[i]
+        let n = mesh.normals[i]
+        g.vertex(s.o.add(s.x.mul(p.x)).add(s.y.mul(p.y)).add(s.z.mul(p.z)), s.x.mul(n.x).add(s.y.mul(n.y)).add(s.z.mul(n.z)), 0.0, 0.0)
+    }
+    // Keep the winding facing out whichever way the frame is handed.
+    let flip = s.x.cross(s.y).dot(s.z) < 0.0
+    let i: u64 = 0
+    while i < mesh.indices.len() {
+        g.indices.push(mesh.indices[i])
+        g.indices.push(if flip { mesh.indices[i + 2] } else { mesh.indices[i + 1] })
+        g.indices.push(if flip { mesh.indices[i + 1] } else { mesh.indices[i + 2] })
+        i += 3
+    }
+    g
+}
+fn turned(prof: [bloodshot.Profile3D], segs: u32) -> bloodshot.Mesh3D { bloodshot.Mesh3D.lathe_profile(prof, bloodshot.LatheOptions { segments: segs, crease_deg: 38.0 }) }
+fn button(r: f32) -> bloodshot.Mesh3D { turned([pr(0.0, 0.0), pr(r, 0.0), pr(r * 1.02, 0.0012), pr(r * 0.86, 0.0026), pr(r * 0.62, 0.0018), pr(0.0, 0.0016)], 14) }
+fn block(size: bloodshot.V3, r: f32) -> bloodshot.Mesh3D { let t = bloodshot.Mesh3D {}; t.push_beveled_box(size, r, 2, id()); t }
+fn cord(path: [bloodshot.V3], r0: f32, r1: f32, sides: u64, steps: u64) -> bloodshot.Mesh3D {
+    let t = bloodshot.Mesh3D {}
+    let n = path.len
+    let ks: Vec<bloodshot.Sweep3D> = []
+    for i in 0..n { let r = mixf(r0, r1, i.to_f32() / (n - 1).to_f32()); ks.push(bloodshot.section3d(path[i], r, r)) }
+    t.sweep(ks.view_of(), v(1.0, 0.03, 0.02), sides, steps)
+    t
+}
+
+// ── eyes ────────────────────────────────────────────────────────────────────────────────────────────
+
+/// A band of the eyeball between two angles from the pupil.
+fn eye_ring(xf: bloodshot.Transform3D, a: f32, b: f32, n: u64, lift: f32) -> bloodshot.Mesh3D {
+    let r = 0.0119 + lift
+    let pts: Vec<bloodshot.Profile3D> = []
+    for i in 0..n + 1 { let t = mixf(a, b, i.to_f32() / n.to_f32()); pts.push(pr(r * t.sin(), r * t.cos())) }
+    let g = bloodshot.Mesh3D {}
+    g.push_mesh(bloodshot.Mesh3D.lathe_profile(pts.view_of(), bloodshot.LatheOptions { segments: 22, crease_deg: 60.0 }), xf)
+    g
+}
+fn Outfit.eyes(mut o: Outfit) {
+    let k = o.k
+    for s in 0..2 {
+        let x: f32 = if s == 0 { 0.0310 } else { -0.0310 }
+        // Turned so both eyes meet a couple of metres ahead.
+        let xf = at(x, 1.6670, 0.0635).yaw(if s == 0 { -0.035 } else { 0.035 }).pitch(std.f32.HALF_PI)
+        o.pin(eye_ring(xf, 1.75, 0.50, 6, 0.0), 2, .Lips, ink(222, 214, 208, 0.16))
+        o.pin(eye_ring(xf, 0.52, 0.42, 1, 0.0001), 1, .Lips, dim(k.iris, 0.22))
+        o.pin(eye_ring(xf, 0.43, 0.17, 2, 0.0001), 2, .Lips, Paint { rough: 0.05, ..k.iris })
+        o.pin(eye_ring(xf, 0.19, 0.0, 1, 0.00016), 2, .Lips, ink(4, 4, 5, 0.03))
+        // Lash line along the upper lid.
+        let sx: f32 = if s == 0 { 1.0 } else { -1.0 }
+        let lash: Vec<bloodshot.Sweep3D> = []
+        for i in 0..7 {
+            let u = i.to_f32() / 3.0 - 1.0
+            let ex = u * 0.0146
+            let ey = 0.0056 * (1.0 - u * u) + ex * 0.10 + 0.0002
+            let ez = fmax(0.0147 * 0.0147 - ex * ex - ey * ey, 0.0).sqrt()
+            let w = 0.0006 + 0.0007 * (u + 1.0) * 0.5
+            lash.push(bloodshot.section3d(v((0.0310 + ex) * sx, 1.6670 + ey, 0.0635 + ez), w, w * 0.8))
+        }
+        let g = bloodshot.Mesh3D {}
+        g.sweep(lash.view_of(), v(0.0, 1.0, 0.0), 5, 2)
+        o.pin(g, 2, .Lips, of(K_HAIR, ink(16, 11, 11, 0.5)))
+    }
+}
+
+// ── hair ────────────────────────────────────────────────────────────────────────────────────────────
+
+/// One combed lock, from the hairline over the crown and down the back. `s` is where it starts across the
+/// head, `up` how high the front rides, `late` how far behind the hairline its root sits.
+fn lock_mesh(k: Look, s: f32, late: f32, f1: f32, up: f32, w: f32, seed: u64) -> bloodshot.Mesh3D {
+    // Walk back from the brow until the scalp has hair on it.
+    let f0: f32 = 0.20
+    for _ in 0..60 { if hairline(crown(s, f0, 1.0)) < -0.0015 { break }; f0 += 0.02 }
+    f0 += late
+    let ks: Vec<bloodshot.Sweep3D> = []
+    let sway = (dice(seed, 1) - 0.5) * 0.20
+    for i in 0..9 {
+        let t = std.f32.pow(i.to_f32() / 8.0, 1.25)
+        let f = mixf(f0, f1, t)
+        let th = s * (1.0 - 0.20 * t) + sway * t * (1.0 - t) * 2.0
+        // The root is buried; the tip lifts away.
+        let ride = ramp(0.0, 0.10, t)
+        let lift = mixf(0.965, crest(k, th, f) + 0.012 + 0.022 * dice(seed, 2), ride) + up * dice(seed, 7) * ramp(0.0, 0.2, t) * ramp(0.6, 0.2, t) + 0.06 * ramp(0.72, 1.0, t) * (dice(seed, 5) - 0.35)
+        let fat = mixf(0.45, 1.0, ramp(0.0, 0.16, t)) * mixf(1.0, 0.06, std.f32.pow(sat((t - 0.30) / 0.70), 1.5))
+        ks.push(bloodshot.section3d(crown(th, f, lift), w * fat, w * 0.46 * fat))
+    }
+    let g = bloodshot.Mesh3D {}
+    g.sweep(ks.view_of(), v(1.0, 0.0, 0.0), 6, 2)
+    g
+}
+fn strand_tone(k: Look, seed: u64) -> Paint { of(K_HAIR, dim(k.hair_c, 0.62 + 0.62 * dice(seed, 9))) }
+
+fn Outfit.locks(mut o: Outfit) {
+    let k = o.k
+    if k.hair == 1 {
+        for i in 0..92 {
+            let s = ((i % 23).to_f32() / 22.0 * 2.0 - 1.0) * 0.92 + (dice(i, 3) - 0.5) * 0.09
+            let layer = (i / 23).to_f32()
+            let f1 = 2.70 + 0.85 * dice(i, 6)
+            o.pin(lock_mesh(k, s, layer * 0.26 + 0.20 * dice(i, 4), f1, 0.045, 0.0050 + 0.0032 * dice(i, 8), i), if i % 3 == 0 { 2 } else { 1 }, .Hair, strand_tone(k, i))
+        }
+        // Three that never stay put.
+        for i in 0..3 {
+            let x = 0.014 + i.to_f32() * 0.011
+            let g = cord([v(x, 1.7850, 0.0600), v(x + 0.006, 1.7860, 0.0880), v(x + 0.014, 1.7520, 0.1080), v(x + 0.016, 1.7120 - i.to_f32() * 0.006, 0.1010)], 0.0018, 0.0004, 5, 4)
+            o.pin(g, 1, .Hair, strand_tone(k, i + 90))
+        }
+    } else if k.hair == 2 || k.hair == 3 {
+        for i in 0..66 {
+            let s = ((i % 33).to_f32() / 32.0 * 2.0 - 1.0) * 1.16 + (dice(i, 3) - 0.5) * 0.03
+            let f1 = if k.hair == 3 { 2.95 } else { 3.05 + 0.25 * dice(i, 6) }
+            o.pin(lock_mesh(k, s, (i / 33).to_f32() * 0.42 + 0.10 * dice(i, 4), f1, 0.004, 0.0040 + 0.0014 * dice(i, 8), i), if i % 2 == 0 { 2 } else { 1 }, .Hair, strand_tone(k, i))
+        }
+    }
+    if k.hair == 3 {
+        // A true three-strand braid.
+        for s in 0..3 {
+            let ks: Vec<bloodshot.Sweep3D> = []
+            for i in 0..39 {
+                let t = i.to_f32() / 38.0
+                let a = t * 34.0 + s.to_f32() * std.f32.TAU / 3.0
+                let size = mixf(1.0, 0.52, t)
+                let c = v(0.010 * (t * 7.0).sin(), 1.7000 - 0.50 * t, -0.1240 - 0.052 * (t * 3.0).sin())
+                ks.push(bloodshot.section3d(c.add(v(0.0145 * a.sin() * size, 0.0, 0.0095 * (a * 2.0).sin() * size)), 0.0118 * size, 0.0100 * size))
+            }
+            let g = bloodshot.Mesh3D {}
+            g.sweep(ks.view_of(), v(1.0, 0.0, 0.0), 8, 2)
+            o.pin(g, if s == 0 { 3 } else { 3 }, .Hair, dim(strand_tone(k, s * 7 + 2), 1.15))
+        }
+        let end = v(0.010 * 7.0_f32.sin(), 1.2000, -0.1240 - 0.052 * 3.0_f32.sin())
+        o.pin(cord([end.add(v(0.0, 0.016, 0.0)), end.sub(v(0.0, 0.010, 0.0))], 0.0125, 0.0120, 10, 1), 2, .Hair, alloy(222, 176, 92, 0.22))
+        for i in 0..5 { let a = i.to_f32() * 1.3; o.pin(cord([end, end.add(v(0.006 * a.cos(), -0.030, 0.006 * a.sin())), end.add(v(0.010 * a.cos(), -0.066 - 0.010 * dice(i, 3), 0.010 * a.sin()))], 0.0060, 0.0006, 5, 3), 2, .Hair, strand_tone(k, i + 40)) }
+    }
+}
+
+// ── fittings ────────────────────────────────────────────────────────────────────────────────────────
+
+fn ahead() -> bloodshot.V3 { v(0.0, 0.0, -1.0) }
+fn arm_seat(side: f32, along: f32) -> Seat {
+    // Round the forearm: x across the arm, y along it, z forward.
+    let c = v(0.566 + 0.643 * along, 1.023 - 0.766 * along, 0.0)
+    Seat { o: v(c.x * side, c.y, 0.0), x: v(0.766 * side, 0.643, 0.0), y: v(0.643 * side, -0.766, 0.0), z: v(0.0, 0.0, 1.0) }
+}
+
+fn on_mask(k: Look, x: f32, y: f32) -> bloodshot.V3 { let q = seat_on(Wear { piece: .Mask, k }, v(x, y, 0.20), ahead(), 0.25); q.o.add(q.y.mul(0.0006)) }
+fn Outfit.fittings(mut o: Outfit) {
+    let k = o.k
+    let b = k.bulk
+    let coat = Wear { piece: .Jacket, k }
+    let horn = ink(12, 10, 10, 0.2)
+    let gold = alloy(222, 176, 92, 0.22)
+    if !k.armor {
+        // Shirt studs in the V.
+        if !k.sport { for i in 0..4 { o.pin(seat_on(Wear { piece: .Shirt, k }, v(0.0, 1.250 + i.to_f32() * 0.052, 0.30), ahead(), 0.35).put(button(0.0050)), 1, .Shirt, ink(210, 206, 198, 0.2)) } }
+        if k.vest { for i in 0..5 { for s in 0..2 { o.pin(seat_on(coat, v((s.to_f32() - 0.5) * 0.052, 1.195 - i.to_f32() * 0.046, 0.30), ahead(), 0.35).put(button(0.0082)), 2, .Jacket, gold) } } }
+        else if k.sport {
+            for i in 0..34 { o.pin(seat_on(coat, v(0.0, 1.420 - i.to_f32() * 0.0138, 0.30), ahead(), 0.35).put(block(v(0.0090, 0.0030, 0.0044), 0.0010)), 1, .Jacket, steel()) }
+            o.pin(seat_on(coat, v(0.0, 1.400, 0.30), ahead(), 0.35).put(block(v(0.0080, 0.0050, 0.0260), 0.0020)), 1, .Jacket, k.trim)
+        } else {
+            let n: u64 = if k.hem > 0.0 { 2 } else { 2 }
+            for i in 0..n { o.pin(seat_on(coat, v(0.016, 1.118 - i.to_f32() * 0.074, 0.30), ahead(), 0.35).put(button(0.0105)), 2, .Jacket, if k.mask { gold } else { horn }) }
+            if k.mask { for i in 0..4 { for s in 0..2 { let x = (s.to_f32() - 0.5) * (0.130 + i.to_f32() * 0.020); o.pin(seat_on(coat, v(x, 1.130 + i.to_f32() * 0.052, 0.30), ahead(), 0.35).put(button(0.0100)), 2, .Jacket, gold) } } }
+        }
+        // Three on each cuff.
+        if !k.vest && !k.sport { for s in 0..2 { for i in 0..3 {
+            let side: f32 = if s == 0 { 1.0 } else { -1.0 }
+            let c = arm_seat(side, -0.034 - i.to_f32() * 0.017).o
+            o.pin(seat_on(Wear { piece: .Sleeves, k }, c.add(v(0.0, 0.0, -0.12)), v(0.0, 0.0, 1.0), 0.12).put(button(0.0056)), 1, .Sleeves, if k.mask { gold } else { horn })
+        } } }
+        // Pocket square: three folded points.
+        if !k.sport && !k.vest {
+            for i in 0..3 {
+                let g = i.to_f32()
+                let q = seat_on(coat, v(0.078 + g * 0.014, 1.334 + g * 0.003, 0.30), ahead(), 0.35)
+                let t = turned([pr(0.0, -0.002), pr(0.0100, 0.0), pr(0.0085, 0.0040), pr(0.0, 0.0050)], 4)
+                let up = bloodshot.Mesh3D {}
+                up.push_mesh(t, at(0.0, 0.0, 0.008 + 0.004 * (g - 1.0).abs()))
+                o.pin(q.put(up), 1, .Jacket, of(K_SILK, if k.hem > 0.0 && !k.mask { ink(168, 12, 30, 0.4) } else if k.mask { gold } else { ink(220, 214, 204, 0.6) }))
+            }
+        }
+        // Laces.
+        for s in 0..2 { for i in 0..5 {
+            let side: f32 = if s == 0 { 1.0 } else { -1.0 }
+            let z = 0.018 + i.to_f32() * 0.0135
+            let path: Vec<bloodshot.V3> = []
+            for j in 0..4 {
+                let x = 0.112 + (j.to_f32() / 3.0 - 0.5) * 0.030
+                let q = seat_on(Wear { piece: .Shoes, k }, v(x * side, 0.200, z + (if j % 2 == 0 { 0.003 } else { -0.003 })), v(0.0, -1.0, 0.0), 0.20)
+                path.push(q.o.add(q.y.mul(0.0012)))
+            }
+            o.pin(cord(path.view_of(), 0.0021, 0.0021, 5, 2), 1, .Shoes, if k.sport { k.trim } else { ink(14, 12, 12, 0.6) })
+        } }
+    }
+    // Belt buckle.
+    if !k.mask && (k.hem > 0.0 || k.vest) {
+        let q = seat_on(Wear { piece: .Sash, k }, v(0.0, if k.hem > 0.0 { 1.006 } else { 0.985 }, 0.30), ahead(), 0.35)
+        for e in 0..4 {
+            let f = e.to_f32()
+            let g = bloodshot.Mesh3D {}
+            g.push_beveled_box(if e < 2 { v(0.0060, 0.0060, 0.0440) } else { v(0.0560, 0.0060, 0.0060) }, 0.0018, 1, if e < 2 { at((f - 0.5) * 0.0500, 0.002, 0.0) } else { at(0.0, 0.002, (f - 2.5) * 0.0380) })
+            o.pin(q.put(g), 2, .Sash, if k.vest { gold } else { alloy(186, 188, 196, 0.2) })
+        }
+    }
+    if k.vest {
+        // Sleeve garters, a watch chain, and an empty scabbard.
+        for s in 0..2 {
+            let side: f32 = if s == 0 { 1.0 } else { -1.0 }
+            let q = Seat { o: v(0.301 * side, 1.3420, -0.004), x: v(0.774 * side, 0.6335, 0.0), y: v(0.6335 * side, -0.774, 0.0), z: v(0.0, 0.0, 1.0) }
+            o.pin(q.put(turned([pr(0.0530 * b, -0.008), pr(0.0606 * b, -0.008), pr(0.0616 * b, 0.0), pr(0.0606 * b, 0.008), pr(0.0530 * b, 0.008)], 26)), 2, .Sleeves, gold)
+        }
+        let a = seat_on(coat, v(0.026, 1.103, 0.30), ahead(), 0.35).o
+        let c = seat_on(coat, v(0.095, 1.088, 0.30), ahead(), 0.35).o
+        o.pin(cord([a.add(v(0.0, 0.0, 0.004)), a.lerp(c, 0.35).add(v(0.0, -0.022, 0.007)), a.lerp(c, 0.70).add(v(0.0, -0.022, 0.007)), c.add(v(0.0, 0.0, 0.004))], 0.0019, 0.0019, 5, 5), 1, .Jacket, gold)
+        o.pin(cord([v(0.196, 0.990, 0.060), v(0.212, 0.870, -0.060), v(0.232, 0.720, -0.210), v(0.250, 0.560, -0.370)], 0.0165, 0.0095, 10, 4), 3, .Sash, of(K_LEATHER, ink(18, 13, 16, 0.24)))
+        o.pin(cord([v(0.1945, 1.002, 0.072), v(0.1985, 0.975, 0.044)], 0.0200, 0.0190, 12, 1), 2, .Sash, gold)
+        o.pin(cord([v(0.2445, 0.612, -0.318), v(0.2540, 0.524, -0.406)], 0.0135, 0.0050, 10, 2), 2, .Sash, gold)
+        for s in 0..2 { o.pin(cord([v(if s == 0 { 0.0790 } else { -0.0790 }, 1.6270, 0.004), v(if s == 0 { 0.0805 } else { -0.0805 }, 1.6060, 0.004)], 0.0026, 0.0040, 6, 1), 1, .Head, gold) }
+    }
+    if k.glasses {
+        // Earpiece and its coiled wire.
+        let path: Vec<bloodshot.V3> = []
+        for i in 0..26 { let t = i.to_f32() / 25.0; let a = t * 44.0; path.push(v(-0.0840 + 0.026 * t + 0.0035 * a.cos(), 1.6480 - 0.140 * t, -0.012 - 0.030 * t + 0.0035 * a.sin())) }
+        o.pin(cord(path.view_of(), 0.0015, 0.0015, 5, 2), 1, .Hair, ink(200, 190, 176, 0.4))
+        o.pin(cord([v(-0.0860, 1.6540, 0.004), v(-0.0780, 1.6540, 0.004)], 0.0062, 0.0050, 8, 1), 1, .Hair, ink(20, 20, 24, 0.3))
+        let q = seat_on(Wear { piece: .Tie, k }, v(0.0, 1.270, 0.30), ahead(), 0.35)
+        o.pin(q.put(block(v(0.0400, 0.0040, 0.0060), 0.0014)), 1, .Jacket, gold)
+    }
+    if (k.glasses || k.hair == 1) && !k.mask {
+        // A good watch.
+        let q = arm_seat(1.0, -0.0080)
+        let r = 0.0365 * b
+        o.pin(q.put(turned([pr(r - 0.004, -0.009), pr(r, -0.009), pr(r + 0.0012, 0.0), pr(r, 0.009), pr(r - 0.004, 0.009)], 20)), 1, .Cuffs, of(K_LEATHER, ink(30, 18, 12, 0.4)))
+        let f = Seat { o: q.o.add(q.x.mul(r)), x: q.y, y: q.x, z: q.z }
+        o.pin(f.put(turned([pr(0.0, 0.0), pr(0.0150, 0.0), pr(0.0165, 0.0022), pr(0.0155, 0.0058), pr(0.0130, 0.0062)], 22)), 1, .Cuffs, alloy(206, 208, 214, 0.14))
+        o.pin(f.put(turned([pr(0.0132, 0.0060), pr(0.0, 0.0064)], 22)), 1, .Cuffs, Paint { emit: 0.0, ..ink(12, 16, 28, 0.04) })
+    }
+    if k.hair == 4 {
+        // Light band round the cap, open where the brim springs.
+        let path: Vec<bloodshot.V3> = []
+        for i in 0..25 { let a = 0.86 + i.to_f32() / 24.0 * 4.563; path.push(v(0.0965 * a.sin(), 1.7130, -0.006 + 0.1105 * a.cos())) }
+        let ks: Vec<bloodshot.Sweep3D> = []
+        for q in path { ks.push(bloodshot.section3d(q, 0.0022, 0.0046)) }
+        let g = bloodshot.Mesh3D {}
+        g.sweep(ks.view_of(), v(0.758, 0.0, 0.652), 8, 2)
+        o.pin(g, 3, .Frames, k.trim)
+    }
+    if k.sport {
+        // Headphones round the neck.
+        let arc: Vec<bloodshot.V3> = []
+        for i in 0..11 { let a = 0.75 + (i.to_f32() / 10.0) * 4.78; arc.push(v(0.0900 * a.sin(), 1.5000 + 0.012 * a.cos() * -1.0, -0.004 + 0.0880 * a.cos())) }
+        o.pin(cord(arc.view_of(), 0.0072, 0.0072, 8, 3), 2, .Stand, ink(22, 24, 30, 0.35))
+        for s in 0..2 {
+            let side: f32 = if s == 0 { 1.0 } else { -1.0 }
+            let q = Seat { o: v(0.0640 * side, 1.4900, 0.0740), x: v(0.0, 1.0, 0.0), y: v(0.55 * side, -0.10, 0.83).unit(), z: v(0.83, 0.0, -0.55 * side) }
+            o.pin(q.put(turned([pr(0.0, -0.012), pr(0.0270, -0.012), pr(0.0330, -0.004), pr(0.0330, 0.006), pr(0.0260, 0.0130), pr(0.0, 0.0145)], 20)), 2, .Stand, ink(28, 30, 38, 0.3))
+            o.pin(q.put(turned([pr(0.0195, 0.0140), pr(0.0225, 0.0158), pr(0.0245, 0.0140)], 22)), 2, .Stand, k.trim)
+        }
+        for i in 0..3 { o.pin(cord([v(-0.055, 1.205 + i.to_f32() * 0.045, -0.2010), v(0.0, 1.205 + i.to_f32() * 0.045 - 0.018, -0.2070), v(0.055, 1.205 + i.to_f32() * 0.045, -0.2010)], 0.0030, 0.0030, 6, 4), 3, .Pack, k.trim) }
+    }
+    if k.mask {
+        // Brows, tears and scrollwork laid on the porcelain in gold.
+        for s in 0..2 {
+            let d: f32 = if s == 0 { 1.0 } else { -1.0 }
+            o.pin(cord([on_mask(k, 0.010 * d, 1.6840), on_mask(k, 0.024 * d, 1.6980), on_mask(k, 0.040 * d, 1.7010), on_mask(k, 0.056 * d, 1.6890)], 0.0030, 0.0010, 6, 5), 2, .Mask, gold)
+            o.pin(cord([on_mask(k, 0.034 * d, 1.6500), on_mask(k, 0.036 * d, 1.6300), on_mask(k, 0.034 * d, 1.6100)], 0.0011, 0.0026, 6, 4), 2, .Mask, gold)
+            let curl: Vec<bloodshot.V3> = []
+            for i in 0..14 { let t = i.to_f32() / 13.0; let a = t * 7.5; let r = 0.0135 * (1.0 - t * 0.82); curl.push(on_mask(k, (0.0300 + r * a.cos()) * d, 1.7250 + r * a.sin())) }
+            o.pin(cord(curl.view_of(), 0.0019, 0.0008, 5, 3), 1, .Mask, gold)
+            let c2: Vec<bloodshot.V3> = []
+            for i in 0..12 { let t = i.to_f32() / 11.0; let a = 2.0 - t * 6.8; let r = 0.0110 * (1.0 - t * 0.82); c2.push(on_mask(k, (0.0480 + r * a.cos()) * d, 1.6340 + r * a.sin())) }
+            o.pin(cord(c2.view_of(), 0.0017, 0.0007, 5, 3), 1, .Mask, gold)
+        }
+        o.pin(cord([on_mask(k, 0.0, 1.7060), on_mask(k, 0.0, 1.7250), on_mask(k, 0.0, 1.7480)], 0.0040, 0.0012, 6, 4), 2, .Mask, ink(150, 12, 28, 0.12))
+        o.pin(cord([on_mask(k, -0.0170, 1.6050), on_mask(k, -0.006, 1.6092), on_mask(k, 0.0, 1.6078), on_mask(k, 0.006, 1.6092), on_mask(k, 0.0170, 1.6050)], 0.0024, 0.0024, 6, 4), 2, .Mask, ink(150, 12, 28, 0.12))
+        o.pin(cord([on_mask(k, -0.0130, 1.6020), on_mask(k, 0.0, 1.5985), on_mask(k, 0.0130, 1.6020)], 0.0026, 0.0026, 6, 4), 2, .Mask, ink(150, 12, 28, 0.12))
+        // Epaulettes with bullion fringe, and an aiguillette.
+        for s in 0..2 {
+            let d: f32 = if s == 0 { 1.0 } else { -1.0 }
+            let g = bloodshot.Mesh3D {}
+            g.push_beveled_box(v(0.115, 0.014, 0.088), 0.006, 2, at(0.178 * d, 1.5040, -0.004).compose(roll(-0.22 * d)))
+            o.pin(g, 3, .Pauldrons, gold)
+            for i in 0..17 { let a = (i.to_f32() / 16.0 - 0.5) * 2.7; let p = v((0.206 + 0.042 * a.cos()) * d, 1.4960 - 0.010 * a.cos(), -0.004 + 0.054 * a.sin()); o.pin(cord([p, p.add(v(0.010 * a.cos() * d, -0.030, 0.006 * a.sin())), p.add(v(0.011 * a.cos() * d, -0.062, 0.008 * a.sin()))], 0.0042, 0.0046, 6, 2), if i % 2 == 0 { 2 } else { 1 }, .Pauldrons, gold) }
+        }
+        for i in 0..2 {
+            let g = i.to_f32()
+            let a = seat_on(coat, v(-0.040, 1.310 - g * 0.004, 0.30), ahead(), 0.35).o
+            o.pin(cord([v(-0.160, 1.4950, 0.030), v(-0.150, 1.400 - g * 0.030, 0.150), v(-0.100, 1.310 - g * 0.050, 0.166), a.add(v(0.0, 0.0, 0.008))], 0.0042, 0.0042, 7, 6), 2, .Jacket, gold)
+        }
+        let star = seat_on(coat, v(0.092, 1.300, 0.30), ahead(), 0.35)
+        for i in 0..8 { let a = i.to_f32() * std.f32.TAU / 8.0; let g = bloodshot.Mesh3D {}; g.push_beveled_box(v(0.0060, 0.0030, 0.0220), 0.0012, 1, at(0.011 * a.sin(), 0.003, 0.011 * a.cos()).yaw(a)); o.pin(star.put(g), 1, .Jacket, gold) }
+        o.pin(star.put(turned([pr(0.0, 0.0070), pr(0.0060, 0.0050), pr(0.0070, 0.0)], 12)), 1, .Jacket, ink(150, 12, 28, 0.06))
+    }
+    if k.armor {
+        let shell = Wear { piece: .Breast, k }
+        for i in 0..6 { for s in 0..2 {
+            let d: f32 = if s == 0 { 1.0 } else { -1.0 }
+            let at2: [f32; 12] = [0.022, 1.420, 0.055, 1.440, 0.100, 1.425, 0.120, 1.370, 0.115, 1.312, 0.030, 1.275]
+            o.pin(seat_on(shell, v(at2[i * 2] * d, at2[i * 2 + 1], 0.35), ahead(), 0.38).put(turned([pr(0.0056, 0.0), pr(0.0050, 0.0026), pr(0.0, 0.0036)], 8)), 1, .Breast, k.trim)
+        } }
+        let core = seat_on(shell, v(0.0, 1.385, 0.35), ahead(), 0.38)
+        o.pin(core.put(turned([pr(0.0260, 0.0), pr(0.0270, 0.006), pr(0.0210, 0.0100), pr(0.0170, 0.0050)], 24)), 2, .Breast, k.trim)
+        o.pin(core.put(turned([pr(0.0172, 0.0050), pr(0.0, 0.0080)], 20)), 2, .Breast, glow(255, 150, 60))
+        let helm = Wear { piece: .Helmet, k }
+        for s in 0..2 {
+            let d: f32 = if s == 0 { 1.0 } else { -1.0 }
+            let q = seat_on(helm, v(0.24 * d, 1.6680, 0.000), v(0.0 - d, 0.0, 0.0), 0.24)
+            o.pin(q.put(turned([pr(0.0330, -0.004), pr(0.0330, 0.0070), pr(0.0270, 0.0110), pr(0.0130, 0.0100), pr(0.0110, 0.0140), pr(0.0, 0.0145)], 24)), 2, .Helmet, k.trim)
+            for i in 0..5 { let a = i.to_f32() * 1.2566; let g = bloodshot.Mesh3D {}; g.push_mesh(turned([pr(0.0036, 0.0), pr(0.0030, 0.0026), pr(0.0, 0.0032)], 7), at(0.0200 * a.sin(), 0.0098, 0.0200 * a.cos())); o.pin(q.put(g), 1, .Helmet, steel()) }
+            // Air lines from the pack.
+            o.pin(cord([v(0.070 * d, 1.390, -0.262), v(0.110 * d, 1.500, -0.262), v(0.104 * d, 1.600, -0.180), v(0.072 * d, 1.622, -0.098)], 0.0120, 0.0110, 9, 6), 2, .Breast, ink(20, 20, 22, 0.5))
+            for i in 0..3 { let g = bloodshot.Mesh3D {}; g.push_beveled_box(v(0.058, 0.070, 0.036), 0.008, 2, at((0.060 + i.to_f32() * 0.062) * d, 0.985, 0.150 - i.to_f32() * 0.036).yaw(0.34 * i.to_f32() * d)); o.pin(g, 2, .Sash, of(K_LEATHER, ink(28, 27, 28, 0.55))) }
+        }
+        for i in 0..3 { let g = bloodshot.Mesh3D {}; g.push_beveled_box(v(0.010, 0.022, 0.006), 0.002, 1, at(-0.018 + i.to_f32() * 0.018, 1.345, -0.264 * b)); o.pin(g, 2, .Pack, glow(255, 150, 60)) }
+    }
+    if k.hair == 1 && !k.mask {
+        // Lapel pin: a small bell.
+        let q = seat_on(Wear { piece: .Lapel, k }, v(0.082, 1.395, 0.30), ahead(), 0.35)
+        o.pin(q.put(turned([pr(0.0070, 0.0), pr(0.0062, 0.0030), pr(0.0030, 0.0060), pr(0.0, 0.0066)], 14)), 1, .Jacket, gold)
+        for s in 0..2 {
+            // Glove straps.
+            let side: f32 = if s == 0 { 1.0 } else { -1.0 }
+            let c = arm_seat(side, 0.0100)
+            o.pin(c.put(turned([pr(0.0300, -0.007), pr(0.0345, -0.007), pr(0.0345, 0.007), pr(0.0300, 0.007)], 18)), 1, .Cuffs, of(K_LEATHER, k.glove))
+            let g = bloodshot.Mesh3D {}
+            g.push_beveled_box(v(0.0050, 0.0170, 0.0190), 0.0016, 1, at(0.0355, 0.0, 0.0))
+            o.pin(c.put(g), 1, .Cuffs, alloy(186, 188, 196, 0.2))
+        }
+    }
+}
+
+/// Build one character at three levels of detail.
+pub fn person(name: str, k: Look) -> Vec<Model> needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let o = Outfit { hi: Model { name: name.clone(), skinned: true }, mid: Model { name: "${name}_mid", skinned: true }, low: Model { name: "${name}_lod", skinned: true }, all: [], k }
+    let list: Vec<Piece> = if k.armor { [.Helmet, .Visor, .Neck, .Breast, .Lames, .Pauldrons, .Greaves, .Pack, .Sash, .Jacket, .Sleeves, .Cuffs, .Hands, .Trousers, .Shoes, .Soles] }
+        else { [.Head, .Lips, .Brows, .Shirt, .Collar, .Jacket, .Stand, .Flaps, .Sleeves, .Cuffs, .Hands, .Trousers, .Shoes, .Soles] }
+    if !k.armor {
+        list.push(.Hair)
+        if k.tie { list.push(.Tie) }
+        if !k.sport { list.push(.Lapel) }
+        if k.glasses { list.push(.Frames); list.push(.Lenses) }
+        if k.mask { list.push(.Mask) }
+        if k.hem > 0.0 { list.push(.Skirt) }
+        if k.hem > 0.0 || k.vest { list.push(.Sash) }
+        if k.sport { list.push(.Strap); list.push(.Pack); list.push(.Stripe) }
+    }
+    for q in list { o.all.push(Wear { piece: q, k }) }
+    let far: f32 = 0.30
+    if k.armor {
+        o.wear(.Helmet, v(-0.17, 1.50, -0.19), v(0.17, 1.97, 0.21), 0.0026, 6500, far, 60.0)?
+        o.wear(.Visor, v(-0.13, 1.63, 0.03), v(0.13, 1.76, 0.20), 0.0040, 260, 0.6, 40.0)?
+        o.wear(.Neck, v(-0.12, 1.42, -0.12), v(0.12, 1.64, 0.12), 0.0040, 700, far, 60.0)?
+        o.wear(.Breast, v(-0.24, 1.10, -0.24), v(0.24, 1.52, 0.26), 0.0034, 5200, far, 60.0)?
+        o.wear(.Lames, v(-0.34, 0.76, -0.22), v(0.34, 1.29, 0.24), 0.0038, 5200, far, 60.0)?
+        o.wear(.Pauldrons, v(-0.60, 0.98, -0.14), v(0.60, 1.58, 0.14), 0.0038, 6400, far, 60.0)?
+        o.wear(.Greaves, v(-0.24, 0.0, -0.12), v(0.24, 0.84, 0.22), 0.0038, 5600, far, 60.0)?
+        o.wear(.Pack, v(-0.13, 1.16, -0.37), v(0.13, 1.44, -0.16), 0.0038, 1800, far, 60.0)?
+    } else {
+        o.wear(.Head, v(-0.12, 1.42, -0.15), v(0.12, 1.86, 0.17), 0.0019, 9500, 0.26, 70.0)?
+        o.wear(.Lips, v(-0.04, 1.58, 0.06), v(0.04, 1.65, 0.14), 0.0012, 420, 0.4, 60.0)?
+        if !k.mask { o.wear(.Brows, v(-0.07, 1.68, 0.03), v(0.07, 1.74, 0.13), 0.0012, 700, 0.3, 60.0)? }
+        o.wear(.Hair, v(-0.13, 1.56, -0.18), v(0.13, 1.92, 0.24), 0.0026, if k.hair == 4 { 5200 } else { 3400 }, far, 60.0)?
+        if k.glasses { o.wear(.Frames, v(-0.11, 1.64, -0.03), v(0.11, 1.74, 0.15), 0.0014, 1700, 0.3, 60.0)?; o.wear(.Lenses, v(-0.09, 1.64, 0.02), v(0.09, 1.74, 0.15), 0.0020, 240, 0.7, 40.0)? }
+        if k.mask { o.wear(.Mask, v(-0.10, 1.54, 0.0), v(0.10, 1.82, 0.17), 0.0018, 4600, far, 60.0)? }
+        if k.tie { o.wear(.Tie, v(-0.05, 1.07, 0.0), v(0.05, 1.51, 0.18), 0.0022, 1100, far, 60.0)? }
+        o.wear(.Collar, v(-0.12, 1.42, -0.12), v(0.12, 1.54, 0.12), 0.0022, 1500, far, 60.0)?
+        if !k.sport { o.wear(.Lapel, v(-0.17, 1.12, -0.04), v(0.17, 1.53, 0.19), 0.0022, 2200, far, 60.0)? }
+        o.wear(.Stand, v(-0.19, 1.42, -0.19), v(0.19, 1.63, 0.16), 0.0026, 2400, far, 60.0)?
+        o.wear(.Flaps, v(-0.24, 0.95, -0.18), v(0.24, 1.53, 0.20), 0.0026, 1700, far, 60.0)?
+        if k.sport {
+            o.wear(.Strap, v(-0.24, 0.98, -0.20), v(0.24, 1.53, 0.20), 0.0030, 1500, far, 60.0)?
+            o.wear(.Pack, v(-0.13, 1.10, -0.23), v(0.13, 1.42, -0.10), 0.0034, 1700, far, 60.0)?
+            o.wear(.Stripe, v(-0.60, 0.98, -0.18), v(0.60, 1.53, 0.18), 0.0026, 2200, 0.4, 60.0)?
+        }
+    }
+    if !k.armor { o.wear(.Shirt, v(-0.27, 1.08, -0.20), v(0.27, 1.54, 0.20), 0.0040, 1500, far, 60.0)? }
+    o.wear(.Jacket, v(-0.31, 0.78, -0.24), v(0.31, 1.58, 0.24), 0.0036, 6500, far, 60.0)?
+    if k.hem > 0.0 { o.wear(.Skirt, v(-0.40, k.hem - 0.03, -0.36), v(0.40, 1.05, 0.36), 0.0036, 7000, far, 60.0)? }
+    if k.hem > 0.0 || k.vest || k.armor { o.wear(.Sash, v(-0.25, 0.92, -0.20), v(0.25, 1.05, 0.20), 0.0030, 1300, far, 60.0)? }
+    o.wear(.Sleeves, v(-0.62, 0.98, -0.11), v(0.62, 1.54, 0.11), 0.0036, 4600, far, 60.0)?
+    o.wear(.Cuffs, v(-0.62, 0.96, -0.06), v(0.62, 1.12, 0.06), 0.0030, 500, far, 60.0)?
+    o.wear(.Hands, v(-0.74, 0.86, -0.12), v(0.74, 1.10, 0.09), 0.0022, 7000, 0.24, 70.0)?
+    o.wear(.Trousers, v(-0.25, 0.05, -0.18), v(0.25, 1.08, 0.18), 0.0036, 5200, far, 60.0)?
+    o.wear(.Shoes, v(-0.18, -0.01, -0.11), v(0.18, 0.15, 0.22), 0.0026, 3000, far, 60.0)?
+    o.wear(.Soles, v(-0.19, -0.01, -0.10), v(0.19, 0.05, 0.21), 0.0026, 1600, far, 50.0)?
+    if !k.armor { if !k.mask { o.eyes() } else { o.eyes() }; o.locks() }
+    o.fittings()
+    [move o.hi, move o.mid, move o.low]
+}
+
+pub fn cast() -> Vec<(str, Look)> {
+    let skin = ink(206, 160, 132, 0.52)
+    let black = ink(15, 15, 18, 0.46)
+    [
+        // Vale: long black coat, crimson lining, ash-white hair. Reads from any angle.
+        ("vale", Look {
+            hem: 0.42, hair: 1, jaw: 1.04, brow: 1.1, stubble: 0.30, iris: ink(120, 170, 196, 0.05)
+            skin: ink(214, 176, 156, 0.52), hair_c: ink(210, 204, 196, 0.42), shirt: ink(226, 222, 214, 0.7), tie_c: ink(150, 10, 28, 0.36)
+            coat: ink(33, 34, 43, 0.50), lining: ink(170, 10, 28, 0.34), trouser: ink(28, 28, 35, 0.62), shoe: ink(16, 14, 15, 0.16)
+            glove: ink(15, 14, 16, 0.34), trim: ink(120, 10, 24, 0.4)
+        })
+        // Enforcer: boxy suit, tinted per instance.
+        ("enforcer", Look {
+            bulk: 1.09, hair: 2, glasses: true, jaw: 1.18, nose: 1.2, brow: 1.4, stubble: 0.45, iris: ink(70, 48, 30, 0.05)
+            skin: ink(188, 140, 112, 0.5), hair_c: ink(18, 14, 14, 0.22), shirt: ink(22, 22, 27, 0.6)
+            tie_c: ink(196, 130, 44, 0.4), coat: tinted(ink(120, 124, 140, 0.56)), lining: black, trouser: tinted(ink(104, 108, 124, 0.62))
+            shoe: ink(26, 17, 12, 0.18), glove: ink(188, 140, 112, 0.5), trim: tinted(ink(70, 72, 84, 0.5))
+        })
+        // Runner: slim, capped, light track jacket with bright piping.
+        ("runner", Look {
+            bulk: 0.93, hair: 4, tie: false, sport: true, jaw: 0.92, nose: 0.95, brow: 0.9, lip: 1.15, iris: ink(60, 40, 26, 0.05)
+            skin: ink(150, 104, 78, 0.5), hair_c: ink(190, 194, 206, 0.7), shirt: ink(30, 32, 40, 0.7)
+            tie_c: black, coat: ink(168, 174, 190, 0.55), lining: black, trouser: ink(38, 42, 54, 0.7)
+            shoe: ink(226, 228, 234, 0.4), glove: ink(24, 24, 28, 0.6), trim: glow(70, 190, 255)
+        })
+        // Duelist: waistcoat, shirtsleeves, long braid.
+        ("duelist", Look {
+            bulk: 0.93, hair: 3, vest: true, jaw: 0.88, nose: 0.92, brow: 0.8, lip: 1.25, iris: ink(74, 120, 70, 0.05)
+            skin: ink(222, 180, 152, 0.5), hair_c: ink(104, 26, 20, 0.34), shirt: ink(228, 222, 210, 0.66)
+            tie_c: ink(20, 18, 22, 0.4), coat: ink(118, 16, 36, 0.40), lining: black, trouser: ink(28, 24, 30, 0.6)
+            shoe: ink(16, 13, 14, 0.14), glove: ink(18, 16, 18, 0.32), trim: alloy(222, 176, 92, 0.24)
+        })
+        // Warden: plate over a suit, slit visor.
+        ("warden", Look {
+            bulk: 1.22, armor: true, tie: false, hair: 9, sport: true, iris: black, skin, hair_c: black, shirt: ink(18, 18, 22, 0.7), tie_c: black
+            coat: ink(62, 65, 76, 0.48), lining: black, trouser: ink(30, 31, 38, 0.7), shoe: ink(20, 20, 22, 0.5)
+            glove: ink(20, 20, 23, 0.6), trim: alloy(196, 142, 70, 0.32)
+        })
+        // The Maitre: ivory tailcoat, gold trim, porcelain mask.
+        ("maitre", Look {
+            hem: 0.40, hair: 2, mask: true, iris: ink(196, 150, 60, 0.05), skin: ink(214, 176, 152, 0.5), hair_c: ink(16, 14, 18, 0.18), shirt: ink(18, 16, 20, 0.4)
+            tie_c: alloy(222, 176, 92, 0.24), coat: ink(222, 214, 198, 0.48), lining: ink(110, 12, 30, 0.3), trouser: ink(22, 20, 26, 0.6)
+            shoe: ink(14, 12, 14, 0.1), glove: ink(14, 13, 15, 0.28), trim: alloy(222, 176, 92, 0.24)
+        })
+    ]
+}

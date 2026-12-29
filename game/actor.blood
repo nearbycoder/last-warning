@@ -1,0 +1,215 @@
+/// From intent to skeleton: locomotion, held-weapon overlays, action moves, recoil, coat tails, ragdolls.
+namespace lw
+
+pub fn person(kind: u32, p: V3, yaw: f32) -> Actor {
+    let a = Actor { kind, p: p.flat(), yaw, aim: dir(yaw), tails: Tails.new(), body: Body.zero(), old: Body.zero() }
+    a.root = place(a.p, yaw)
+    a
+}
+pub fn Actor.radius(a: Actor) -> f32 { 0.34 * a.scale }
+/// Height below which shots connect.
+pub fn Actor.top(a: Actor) -> f32 { match a.st { St.Slide => 0.72, St.Dodge => 0.95, St.Down => 0.6, _ => 1.85 * a.scale } }
+
+fn overlay(g: Grip) -> Pose {
+    match g { Grip.Pistol => aim_pistol(), Grip.Twin => aim_twin(), Grip.Long => aim_long(), Grip.Blade => hold_blade(), Grip.Item => hold_item(), Grip.Fists => guard() }
+}
+
+/// Moves whose arms are free to keep aiming.
+fn keeps_aim(act: u32) -> bool { act == V_SLIDE || act == V_DIVE }
+
+pub fn Game.animate(mut g: Game, i: u64, dt: f32) {
+    let a = g.act[i]
+    // Fades in real time: hit-stop must not hold a body on white.
+    a.flash = fmax(a.flash - g.rdt * 11.0, 0.0)
+    a.kick += (0.0 - a.kick) * ease(15.0, dt)
+    if a.ragged {
+        let r = a.rag
+        if !g.rags[r].asleep || a.wd > 0.0 {
+            g.rags[r].step(dt, g.pdt, g.solids)
+            a.body = g.rags[r].body(g.rig)
+            let c = g.rags[r].p[0]
+            a.p = v3(c.x, 0.0, c.z)
+            if g.rags[r].thud > 2.2 {
+                g.play(S_BODY, a.p, sat(g.rags[r].thud * 0.16), 1.0)
+                g.scuff(a.p, a.v.mul(0.5), sat(g.rags[r].thud * 0.12))
+                g.rags[r].thud = 0.0
+            }
+            g.rig.tails(mut a.body, mut a.tails, a.v, fmax(dt, 0.0005), 0.0)
+        }
+        g.act[i] = a
+        return
+    }
+    a.mt += dt * a.rate
+    // Strikes, dodges and slides face their line at once; the body takes a few frames to come round.
+    let jump = wrap(a.shown - a.yaw)
+    if jump.abs() > 0.30 { a.twist = wrap(a.twist + jump) }
+    a.shown = a.yaw
+    a.twist = a.twist * (1.0 - ease(if a.st == St.Act { 30.0 } else { 20.0 }, dt))
+    // Two springs: knees under a landing, shoulders behind a blow.
+    a.dip_v += (a.dip * -260.0 - a.dip_v * 23.0) * dt
+    a.dip += a.dip_v * dt
+    a.jolt_v = a.jolt_v.add(a.jolt.mul(-420.0).sub(a.jolt_v.mul(21.0)).mul(dt))
+    a.jolt = a.jolt.add(a.jolt_v.mul(dt))
+    a.shiver = fmax(a.shiver - g.rdt * 8.0, 0.0)
+    let k = a.scale
+    a.root = place(a.p, a.yaw).scale(k, k, k)
+    let arm = arm_of(a.arm)
+    let busy = a.act != V_NONE
+    let low: f32 = match a.st { St.Slide => 0.2, _ => 0.0 }
+    let base = a.gait.walk(a.root, if a.st == St.Free { a.v } else { V3 {} }, dt, low, if a.kind == K_WARDEN { 0.5 } else { a.aimw * 0.35 })
+    if a.gait.hit && a.st == St.Free {
+        if g.wet(a.p) || a.v.len2() > 5.4 { g.scuff(a.p.add(dir(a.yaw + (if a.gait.phase < 0.5 { -1.3 } else { 1.3 })).mul(0.1)), a.v.mul(0.25), if g.wet(a.p) { 0.16 + a.v.len2() * 0.050 } else { 0.16 }) }
+        g.play(S_STEP, a.p, if i == 0 { 0.34 } else { 0.14 } * sat(a.v.len2() / 5.0), if a.kind == K_WARDEN { 0.7 } else { 1.0 })
+    }
+    // Weapon or guard on top of the legs, riding the hips so it never floats.
+    let up = overlay(arm.grip)
+    let two = arm.grip == Grip.Long
+    if two { up = ready_long().mix(up, ramp(0.35, 1.0, a.aimw)).support(fore_of(a.arm)) }
+    let lift = base.hip.y - 0.90
+    up.lh.y += lift
+    up.rh.y += lift
+    let sway = a.gait.lean
+    up.chest.x += sway.x * 0.6
+    let rel = wrap(a.aim.heading() - a.yaw)
+    a.point += (clamp(rel, -1.2, 1.2) - a.point) * ease(44.0, dt)
+    if arm.grip == Grip.Pistol || arm.grip == Grip.Twin || arm.grip == Grip.Long { up = turned(up, if two { a.point * a.aimw } else { a.point }) }
+    let w = if two { 1.0 } else if arm.grip == Grip.Blade || arm.grip == Grip.Item { fmax(a.aimw, 0.75) } else { a.aimw }
+    let p = base.layer(up, w)
+    if busy {
+        let at = a.mt
+        let hit = g.lib.v[a.act.to_u64()].hit
+        // The room swings slowly on paper. On screen it winds up, holds, and lets go in time to land when the blow does.
+        let coil: f32 = 0.0
+        if i > 0 && a.plan == 2 && a.rate < 0.8 {
+            let left = (hit - a.mt) / a.rate
+            at = if left > 0.0 { fmax(hit - left, 0.0) } else { hit + (a.mt - hit) * fmax(0.5 / a.rate, 1.0) }
+            coil = sat(1.0 - (left - hit) / fmax(hit / a.rate - hit, 0.01)) * ramp(0.0, 0.05, left)
+        }
+        let act = g.lib.sample(a.act, at)
+        if coil > 0.0 { act.chest.y = act.chest.y * (1.0 + 0.22 * coil); act.hip.y -= 0.045 * coil; act.hip.z -= 0.05 * coil; act.chest.x += 0.08 * coil }
+        if a.act == V_DIVE && a.flip < 0.0 { act.body.x = act.body.x * -0.95; act.chest = v3(0.35, 0.0, 0.0) }
+        if keeps_aim(a.act) && is_gun(a.arm) { act = act.point_at(rel, if arm.grip == Grip.Long { 0.30 } else { 0.50 }, if arm.grip == Grip.Twin { 0.10 } else { 0.0 }); if two { act = act.support(fore_of(a.arm)) } }
+        // Reloads and pickups only borrow the arms; everything else owns the body.
+        if a.act == V_RELOAD || a.act == V_RELOAD_LONG || (a.act == V_PICKUP && a.v.len2() > 2.0) { p = p.layer(act, 1.0) } else { p = act }
+        // Loops and expiry.
+        let dur = g.lib.v[a.act.to_u64()].dur
+        if a.mt >= dur {
+            if a.act == V_DAZED { a.mt -= dur }
+            else if a.act != V_SLIDE && a.act != V_KNEEL && a.act != V_BENT && a.act != V_HOIST && a.act != V_DIVE { a.act = V_NONE; a.from = a.pose.settle(); a.bt = 0.0; a.bd = 0.13 }
+        }
+    }
+    if a.bt < 1.0 {
+        a.bt = fmin(a.bt + dt / fmax(a.bd, 0.01), 1.0)
+        p = a.from.mix(p, ramp(0.0, 1.0, a.bt))
+    }
+    a.pose = p
+    // Recoil is additive and never enters the blend source.
+    if a.kick > 0.01 {
+        let r = a.kick
+        let long = arm.grip == Grip.Long
+        let line = dir(a.point)
+        // Pistols flip in the wrist; long guns drive straight back into the shoulder and turn it.
+        p.grip.x -= r * (if long { 0.13 } else { 0.40 })
+        let back = line.mul(r * (if long { -0.085 } else { -0.070 }))
+        let rise = r * (if long { 0.016 } else { 0.062 })
+        p.rh = p.rh.add(back).add(v3(0.0, rise, 0.0))
+        p.lh = p.lh.add(back).add(v3(0.0, rise * 0.9, 0.0))
+        p.chest.x -= r * (if long { 0.10 } else { 0.07 })
+        p.chest.y -= r * (if long { 0.12 } else { 0.04 })
+        p.hip = p.hip.add(line.mul(r * -0.016))
+        p.head.x -= r * 0.03
+    }
+    if a.thrown > 0.0 { p.chest.x -= a.thrown * 0.2 }
+    p.body.y += a.twist
+    let sink = clamp(a.dip, -0.05, 0.26)
+    p.hip.y -= sink
+    p.lh.y -= sink * 0.9
+    p.rh.y -= sink * 0.9
+    p.chest.x += sink * 1.5
+    p.head.x += sink * 0.5
+    // Jolt: x is to the side, z is front to back. Hips follow a little, the head follows late.
+    let j = v3(clamp(a.jolt.x, -0.5, 0.5), 0.0, clamp(a.jolt.z, -0.5, 0.5))
+    p.chest.x += j.z
+    p.chest.z -= j.x
+    p.chest.y += j.x * 0.5
+    p.head.x += j.z * 1.4 - a.jolt_v.z * 0.012
+    p.head.z -= j.x * 1.2
+    p.hip = p.hip.add(j.mul(0.10))
+    p.rh = p.rh.add(v3(j.x * 0.22, 0.0, j.z * 0.22))
+    p.lh = p.lh.add(v3(j.x * 0.22, 0.0, j.z * 0.22))
+    a.body = g.rig.settle(a.root, p, mut a.joints, ease(42.0, dt))
+    g.rig.tails(mut a.body, mut a.tails, a.v, fmax(dt, 0.00005), 0.0)
+    let sweeps = busy && !a.swept && cuts(a.act) && a.mt >= g.lib.v[a.act.to_u64()].hit - 0.095 * a.rate
+    if sweeps { a.swept = true }
+    g.act[i] = a
+    if sweeps { g.sweep(i, a.act) }
+    // Afterimages, spaced in real time so slow motion spreads them out along the dodge.
+    if i == 0 && g.wraith > 0.0 {
+        let was = (g.wraith * 20.0).floor()
+        g.wraith -= g.rdt
+        if (g.wraith * 20.0).floor() < was && g.ghosts.len() < 6 { g.ghosts.push(Ghost { body: a.body, t: 0.42 }) }
+    }
+}
+/// Moves that draw an arc through the air.
+fn cuts(act: u32) -> bool { act >= V_ELBOW && act <= V_SWEEP || act == V_WHIP || act >= V_SWING_A && act <= V_LUNGE || act == V_FIN_SPIN || act == V_FIN_BREAK || act == V_WHIRL || act == V_HOOK || act == V_AXE }
+fn turned(p: Pose, rel: f32) -> Pose {
+    let o = v3(0.0, 0.0, 0.0)
+    let q = p
+    q.lh = p.lh.sub(o).yaw(rel).add(o)
+    q.rh = p.rh.sub(o).yaw(rel).add(o)
+    q.grip.y += rel
+    q.chest.y += rel * 0.75
+    q.head.y += rel * 0.9
+    q
+}
+
+/// Grip transform of the held object, and where its muzzle is.
+pub fn Game.hold_of(g: Game, i: u64) -> Mat { let a = g.act[i]; a.body.hold(a.root, a.pose) }
+pub fn Game.muzzle(g: Game, i: u64) -> V3 {
+    let a = g.act[i]
+    let m = a.body.hold(a.root, a.pose)
+    if arm_of(a.arm).grip == Grip.Twin && a.hand == 1 {
+        let l = a.body.j[skel.HAND_L]
+        return l.add(m.z.mul(arm_of(a.arm).barrel))
+    }
+    m.o.add(m.z.mul(arm_of(a.arm).barrel)).add(m.y.mul(0.05))
+}
+
+/// Give an actor to physics. `v` is the launch velocity.
+pub fn Game.ragdoll(mut g: Game, i: u64, v: V3, st: St) {
+    let a = g.act[i]
+    let dt = fmax(g.pdt, 0.001)
+    if !a.ragged {
+        let r = Rag.from(a.body, a.v.mul(0.5), a.scale, dt)
+        // Reuse the slot of the oldest sleeping corpse once there are many.
+        a.rag = g.rags.len()
+        g.rags.push(r)
+        a.ragged = true
+    }
+    g.rags[a.rag].kick_all(v, dt)
+    // Whip the upper body along the hit.
+    g.rags[a.rag].kick(1, v.mul(0.45), dt)
+    g.rags[a.rag].kick(2, v.mul(0.25), dt)
+    a.st = st
+    a.t = 0.0
+    a.act = V_NONE
+    a.wd = 0.0
+    a.tell = 0.0
+    g.act[i] = a
+}
+/// Stand a ragdoll back up from where it landed.
+pub fn Game.rise(mut g: Game, i: u64) {
+    let a = g.act[i]
+    let c = g.rags[a.rag].p[0]
+    let push = g.solids.push_out(v3(c.x, 0.1, c.z), a.radius() + 0.05, false)
+    a.p = push.at.flat()
+    a.ragged = false
+    a.gait.planted = false
+    a.start(St.Rise, V_GETUP, 0.01)
+    a.from = g.lib.sample(V_GETUP, 0.0)
+    a.v = V3 {}
+    a.yaw = g.act[0].p.sub(a.p).heading()
+    a.stag = 0.0
+    a.tails.on = false
+    g.act[i] = a
+}

@@ -1,0 +1,9 @@
+/// Original score and sound effects, synthesised in Blood. Compiles to dist/audio.wasm.
+Package {
+    name: "audio_synth"
+    src: "."
+    entry: "synth.root"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["syn_*"] }
+}

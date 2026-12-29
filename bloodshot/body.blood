@@ -1,0 +1,569 @@
+/// Fields for everything a person is made of. Each garment is its own field so seams stay crisp; every hard
+/// edge is a small round one, which is what cloth and leather do anyway. Metres, bind pose, facing +Z.
+namespace lw_assets
+
+@derive(Copy, Eq)
+pub enum Piece {
+    Head, Lips, Brows, Hair, Shirt, Collar, Tie, Jacket, Lapel, Stand, Flaps, Skirt, Sleeves, Cuffs, Hands, Trousers, Shoes, Soles
+    Frames, Lenses, Mask, Helmet, Visor, Breast, Lames, Pauldrons, Greaves, Sash, Strap, Pack, Neck, Stripe
+}
+
+@derive(Copy)
+pub struct Look {
+    pub bulk: f32 = 1.0
+    /// Hem height of an open coat; 0 means a jacket that ends at the hips.
+    pub hem: f32 = 0.0
+    pub hair: u32 = 0
+    /// Face: jaw width, nose length, brow weight, lip fullness, all around 1.
+    pub jaw: f32 = 1.0
+    pub nose: f32 = 1.0
+    pub brow: f32 = 1.0
+    pub lip: f32 = 1.0
+    pub stubble: f32 = 0.0
+    pub vest: bool = false
+    pub tie: bool = true
+    pub glasses: bool = false
+    pub mask: bool = false
+    pub armor: bool = false
+    pub sport: bool = false
+    pub iris: Paint
+    pub skin: Paint
+    pub hair_c: Paint
+    pub shirt: Paint
+    pub tie_c: Paint
+    pub coat: Paint
+    pub lining: Paint
+    pub trouser: Paint
+    pub shoe: Paint
+    pub glove: Paint
+    pub trim: Paint
+}
+
+@derive(Copy)
+pub struct Wear { pub piece: Piece, pub k: Look }
+impl bloodshot.SdfField for Wear { fn dist(f: Wear, p: bloodshot.V3) -> f32 { wear_dist(f, p) } }
+
+/// Heads and hands are a touch large so silhouettes read from the overhead camera.
+pub const HEAD_UP: f32 = 1.12
+pub const HAND_UP: f32 = 1.12
+
+pub fn on_head(piece: Piece) -> bool { piece is .Head | .Lips | .Brows | .Hair | .Frames | .Lenses | .Mask | .Helmet | .Visor }
+fn about(p: bloodshot.V3, c: bloodshot.V3, k: f32) -> bloodshot.V3 { c.add(p.sub(c).mul(1.0 / k)) }
+fn wrist(p: bloodshot.V3) -> bloodshot.V3 { v(if p.x > 0.0 { 0.566 } else { -0.566 }, 1.023, 0.0) }
+/// Undo the stylised scale so paint and field code can work in anatomical space.
+pub fn rest(piece: Piece, p: bloodshot.V3) -> bloodshot.V3 {
+    if on_head(piece) { about(p, v(0.0, 1.50, 0.0), HEAD_UP) } else if piece == Piece.Hands { about(p, wrist(p), HAND_UP) } else { p }
+}
+/// The other way: anatomical space to the finished model.
+pub fn grown(piece: Piece, p: bloodshot.V3) -> bloodshot.V3 {
+    if on_head(piece) { about(p, v(0.0, 1.50, 0.0), 1.0 / HEAD_UP) } else if piece == Piece.Hands { about(p, wrist(p), 1.0 / HAND_UP) } else { p }
+}
+pub fn wear_dist(w: Wear, at: bloodshot.V3) -> f32 {
+    let up = if on_head(w.piece) { HEAD_UP } else if w.piece == Piece.Hands { HAND_UP } else { 1.0 }
+    wear_field(w, rest(w.piece, at)) * up
+}
+
+// ── the body under the clothes ──────────────────────────────────────────────────────────────────────
+
+pub fn torso(p: bloodshot.V3, b: f32) -> f32 {
+    let q = v(p.x, p.y, p.z * 1.30)
+    let m = mirror(p)
+    let d = cone(q, v(0.0, 1.345, 0.004), v(0.0, 1.11, 0.0), 0.164 * b, 0.121 * b)
+    d = smin(d, cone(m, v(0.0, 1.448, -0.006), v(0.158 * b, 1.430, -0.006), 0.074, 0.070), 0.07)
+    d = smin(d, egg(m, v(0.068 * b, 1.352, 0.070), v(0.078, 0.062, 0.052)), 0.05)
+    d = smin(d, egg(m, v(0.075 * b, 1.365, -0.080), v(0.080, 0.095, 0.050)), 0.06)
+    d = smin(d, cone(q, v(0.0, 1.05, 0.0), v(0.0, 0.86, 0.0), 0.125 * b, 0.188 * b), 0.07)
+    d = smin(d, cone(m, v(0.030, 1.505, -0.022), v(0.130, 1.462, -0.014), 0.042, 0.040), 0.05)
+    // Out to the shoulder joint, a hair thinner there than the round head of the sleeve that turns on it. The two meet in a shallow seam in any pose.
+    d = smin(d, cone(m, v(0.100, 1.444, -0.004), v(0.194, 1.453, -0.002), 0.060 * b, 0.0485 * b), 0.03)
+    smin(d, cone(p, v(0.0, 1.44, -0.012), v(0.0, 1.50, -0.014), 0.080, 0.062), 0.045) * 0.86
+}
+/// Pull lines from the closed button, drape towards the hem, and a little life across the back.
+fn drape(p: bloodshot.V3) -> f32 {
+    let a = std.f32.atan2(p.x, p.z)
+    let r = ((p.x * p.x) + (p.y - 1.125) * (p.y - 1.125)).sqrt()
+    let pull = (std.f32.atan2(p.x, p.y - 1.125) * 9.0 + 0.6).sin() * ramp(0.02, 0.07, r) * ramp(0.21, 0.09, r) * ramp(0.0, 0.05, p.z)
+    let hang = (a * 7.0 + (p.y * 9.0).sin()).sin() * ramp(1.08, 0.86, p.y)
+    let back = (p.y * 46.0 + p.x.abs() * 34.0).sin() * ramp(0.0, -0.07, p.z) * ramp(1.02, 1.10, p.y) * ramp(1.30, 1.18, p.y)
+    let pit = ((p.y * 60.0) - p.x.abs() * 90.0).sin() * ramp(0.12, 0.16, p.x.abs()) * ramp(1.22, 1.30, p.y) * ramp(1.42, 1.36, p.y)
+    0.0026 * pull + 0.0034 * hang + 0.0022 * back + 0.0022 * pit
+}
+
+/// Half-width of the open V at height `y`.
+pub fn vee(y: f32, k: Look) -> f32 { fmax(y - (if k.vest { 1.225 } else { 1.140 }), 0.0) * (if k.vest { 0.32 } else { 0.245 }) }
+
+/// Negative where hair grows. Shared by the scalp field and the locks so roots start on the hairline.
+pub fn hairline(p: bloodshot.V3) -> f32 { p.sub(v(0.0, 1.7300, 0.0720)).dot(v(0.0, -0.74, 0.672)) + 1.4 * fmax(0.026 - p.x.abs(), 0.0) * 0.12 - 9.0 * fmax(p.x.abs() - 0.034, 0.0) * fmax(p.x.abs() - 0.034, 0.0) }
+/// A point on the skull: `th` across, `f` from the brow over the top to the nape, `lift` off the scalp.
+pub fn crown(th: f32, f: f32, lift: f32) -> bloodshot.V3 { v(0.0820 * th.sin() * lift, 1.6950 + 0.0990 * th.cos() * f.sin() * lift, -0.0140 + 0.1040 * th.cos() * f.cos() * lift) }
+/// How far the combed top stands off the scalp.
+pub fn crest(k: Look, th: f32, f: f32) -> f32 {
+    if k.hair != 1 { return 1.0 }
+    let t = sat((f - 0.42) / 2.4)
+    1.0 + (0.235 * std.f32.pow(sat(1.0 - (t - 0.17).abs() * 1.35), 2.2) + 0.030) * (1.0 - 0.62 * sat(th * th / 0.90))
+}
+
+fn head(p: bloodshot.V3, k: Look) -> f32 {
+    let m = mirror(p)
+    let j = k.jaw
+    let d = egg(p, v(0.0, 1.695, -0.012), v(0.0765, 0.091, 0.0965))
+    d = smin(d, egg(p, v(0.0, 1.634, 0.020), v(0.057, 0.076, 0.063)), 0.030)
+    d = smin(d, cone(m, v(0.0480 * j, 1.614, -0.002), v(0.0170 * j, 1.574, 0.056), 0.0165, 0.0150), 0.026)
+    d = smin(d, egg(m, v(0.0040 * j, 1.5710, 0.0655), v(0.0150, 0.0120, 0.0130)), 0.022)
+    // Cheekbones, temples, brow.
+    d = smin(d, egg(m, v(0.0440, 1.6430, 0.0480), v(0.0210, 0.0110, 0.0230)), 0.018)
+    d = smax(d, 0.0 - egg(m, v(0.0640, 1.6090, 0.0600), v(0.0190, 0.0260, 0.0220)), 0.036)
+    d = smax(d, 0.0 - egg(m, v(0.0880, 1.6980, 0.0420), v(0.0150, 0.0280, 0.0280)), 0.020)
+    d = smin(d, cone(m, v(0.0100, 1.6845, 0.0800), v(0.0450, 1.6860, 0.0580), 0.0085 * k.brow, 0.0070), 0.015)
+    // Eyes: a socket, lids over the ball, and an almond opening.
+    let e = m.sub(v(0.0310, 1.6670, 0.0635))
+    d = smax(d, 0.0 - egg(m, v(0.0305, 1.6660, 0.0900), v(0.0185, 0.0125, 0.0150)), 0.011)
+    let u = e.x / 0.0152
+    let arch = 1.0 - u * u
+    let dy = e.y - e.x * 0.10
+    let open = fmax(dy - 0.0056 * arch, 0.0 - dy - 0.0040 * arch) * 0.72
+    d = smin(d, e.length() - 0.0141, 0.0045)
+    d = smin(d, cone(m, v(0.0185, 1.6752, 0.0730), v(0.0440, 1.6758, 0.0655), 0.0022, 0.0018), 0.004)
+    d = smax(d, 0.0 - fmax(open, e.length() - 0.0160), 0.0014)
+    // Nose.
+    let tip = 0.1005 + 0.024 * (k.nose - 1.0)
+    d = smin(d, cone(p, v(0.0, 1.6820, 0.0800), v(0.0, 1.6420, tip - 0.0030), 0.0066, 0.0078), 0.012)
+    d = smin(d, egg(p, v(0.0, 1.6350, tip), v(0.0092, 0.0082, 0.0092)), 0.008)
+    d = smin(d, egg(m, v(0.0100, 1.6325, 0.0905), v(0.0056, 0.0064, 0.0086)), 0.006)
+    d = smax(d, 0.0 - egg(m, v(0.0054, 1.6258, 0.0945), v(0.0028, 0.0032, 0.0050)), 0.003)
+    d = smax(d, 0.0 - cone(m, v(0.0180, 1.6330, 0.0890), v(0.0290, 1.6060, 0.0790), 0.0004, 0.0006), 0.006)
+    // Mouth.
+    d = smin(d, egg(p, v(0.0, 1.6040, 0.0600), v(0.0310, 0.0200, 0.0255)), 0.024)
+    d = smax(d, 0.0 - cone(p, v(0.0, 1.6240, 0.0935), v(0.0, 1.6130, 0.0930), 0.0018, 0.0022), 0.005)
+    d = smin(d, mouth(p, k), 0.0042)
+    d = smax(d, 0.0 - egg(p, v(0.0, 1.5905, 0.0920), v(0.0150, 0.0042, 0.0055)), 0.009)
+    // Ears: a rolled rim round a bowl.
+    let ey = (p.y - 1.6540) / 0.0255
+    let ez = (p.z + 0.0060 + (p.y - 1.654) * 0.25) / 0.0145
+    let er = (ey * ey + ez * ez).sqrt()
+    let ex = m.x - (0.0778 + 0.0040 * ramp(0.4, -1.0, ez))
+    d = smin(d, egg(m, v(0.0755, 1.6540, -0.0040), v(0.0060, 0.0250, 0.0140)), 0.006)
+    d = smin(d, ((er - 1.0) * 0.0200 * ((er - 1.0) * 0.0200) + ex * ex).sqrt() - 0.0031, 0.0035)
+    d = smin(d, egg(m, v(0.0775, 1.6310, 0.0020), v(0.0042, 0.0072, 0.0060)), 0.004)
+    d = smax(d, 0.0 - egg(m, v(0.0845, 1.6520, -0.0010), v(0.0045, 0.0110, 0.0070)), 0.004)
+    smin(d, neck(p, k), 0.018)
+}
+fn neck(p: bloodshot.V3, k: Look) -> f32 {
+    let m = mirror(p)
+    let d = cone(p, v(0.0, 1.44, -0.014), v(0.0, 1.61, -0.014), 0.054 * k.bulk, 0.047 * k.bulk)
+    d = smin(d, cone(m, v(0.0480, 1.6220, -0.0220), v(0.0130, 1.4750, 0.0330), 0.0095, 0.0085), 0.020)
+    smin(d, egg(p, v(0.0, 1.5330, 0.0370), v(0.0085, 0.0130, 0.0085)), 0.012)
+}
+fn mouth(p: bloodshot.V3, k: Look) -> f32 {
+    let m = mirror(p)
+    let up = fmin(cone(m, v(0.0042, 1.6092, 0.0895), v(0.0265, 1.6046, 0.0745), 0.0034 * k.lip, 0.0014), egg(p, v(0.0, 1.6078, 0.0905), v(0.0040, 0.0032, 0.0036)))
+    let low = cone(m, v(0.0, 1.6002, 0.0885), v(0.0230, 1.6032, 0.0755), 0.0042 * k.lip, 0.0016)
+    let d = smin(up, low, 0.0012)
+    smax(d, 0.0 - cone(m, v(0.0, 1.6048, 0.0950), v(0.0250, 1.6042, 0.0790), 0.0009, 0.0007), 0.0012)
+}
+
+/// Coat skirt: falls close at the waist, breaks into deep folds at the hem.
+pub fn skirt_r(p: bloodshot.V3, b: f32, hem: f32) -> f32 {
+    let t = sat((1.02 - p.y) / (1.02 - hem))
+    let a = std.f32.atan2(p.x, p.z)
+    let fold = 0.021 * t * (a * 7.0 + 0.5).sin() + 0.008 * t * (a * 17.0 + p.y * 7.0).sin() + 0.003 * (a * 31.0 + p.y * 16.0).sin() * t
+    mixf(0.150 * b, 0.305, t * (0.62 + 0.38 * t) + 0.03 * ramp(0.0, 0.12, t)) + fold
+}
+/// Elbow-space for the left arm (mirrored right): along the forearm, out from it, forward.
+fn fore(m: bloodshot.V3) -> bloodshot.V3 { let q = m.sub(v(0.566, 1.023, 0.0)); v(q.dot(v(0.643, -0.766, 0.0)), q.dot(v(0.766, 0.643, 0.0)), q.z) }
+
+fn hand(l: bloodshot.V3, bare: bool) -> f32 {
+    // A fist closed round a 32 mm handle, forefinger along the guard.
+    let f: f32 = if bare { 0.0080 } else { 0.0092 }
+    let d = rbox(l, v(0.0440, 0.0250, -0.0170), v(0.0400, 0.0105, 0.0390), 0.0110)
+    d = smin(d, cone(l, v(-0.030, 0.0, 0.0), v(0.022, 0.012, -0.008), 0.0270, 0.0270), 0.020)
+    d = smin(d, egg(l, v(0.0260, 0.0040, 0.0140), v(0.0260, 0.0190, 0.0170)), 0.012)
+    let zs: [f32; 3] = [-0.0040, -0.0230, -0.0415]
+    for i in 0..3 {
+        let z = zs[i]
+        let s = 1.0 - 0.06 * i.to_f32()
+        let k0 = v(0.0830 * s, 0.0270, z)
+        let k1 = v(0.1080 * s, 0.0090, z - 0.001)
+        let k2 = v(0.0980 * s, -0.0200, z - 0.002)
+        let k3 = v(0.0700 * s, -0.0265, z - 0.002)
+        let g = smin(smin(cone(l, k0, k1, f * 1.10, f), cone(l, k1, k2, f, f * 0.95), 0.003), cone(l, k2, k3, f * 0.95, f * 0.86), 0.003)
+        g = smin(g, k0.sub(l).length() - f * 1.26, 0.004)
+        d = smin(d, g, 0.0032)
+    }
+    let i0 = v(0.0820, 0.0260, 0.0155)
+    let i1 = v(0.1130, 0.0215, 0.0175)
+    let i2 = v(0.1290, 0.0030, 0.0165)
+    let i3 = v(0.1240, -0.0140, 0.0150)
+    let g = smin(smin(cone(l, i0, i1, f * 1.10, f), cone(l, i1, i2, f, f * 0.93), 0.003), cone(l, i2, i3, f * 0.93, f * 0.84), 0.003)
+    d = smin(d, smin(g, i0.sub(l).length() - f * 1.26, 0.004), 0.0032)
+    let t = smin(cone(l, v(0.0220, 0.0060, 0.0230), v(0.0520, -0.0140, 0.0320), 0.0135, 0.0108), cone(l, v(0.0520, -0.0140, 0.0320), v(0.0820, -0.0235, 0.0260), 0.0106, 0.0088), 0.004)
+    d = smin(d, t, 0.007)
+    // Tendons, or three ridges of stitching on a glove.
+    let ridge = ramp(0.030, 0.045, l.x) * ramp(0.082, 0.070, l.x) * ramp(0.026, 0.034, l.y)
+    d - ridge * (if bare { 0.0008 } else { 0.0016 }) * ramp(0.35, 0.95, ((l.z + 0.0135) * 165.0).cos())
+}
+
+pub fn wear_field(w: Wear, p: bloodshot.V3) -> f32 {
+    let m = mirror(p)
+    let k = w.k
+    let b = k.bulk
+    match w.piece {
+        .Head => head(p, k)
+        .Neck => smax(neck(p, k) - 0.002, p.y - 1.60, 0.004)
+        .Lips => smax(mouth(p, k) - 0.0006, 0.0750 - p.z, 0.001)
+        .Brows => {
+            let y = p.y - (1.6865 + 0.0045 * ramp(0.010, 0.034, m.x) - 0.0060 * ramp(0.034, 0.052, m.x))
+            let half = mixf(0.0040, 0.0011, ramp(0.012, 0.050, m.x)) * (0.75 + 0.35 * k.brow)
+            let hairy = 0.0005 * (m.x * 1500.0 + p.y * 900.0).sin()
+            smax(smax(head(p, k) - 0.0010 - hairy, y.abs() - half, 0.0016), fmax(0.0085 - m.x, m.x - 0.0520), 0.002)
+        }
+        .Hair => {
+            let base = egg(p, v(0.0, 1.6950, -0.0140), v(0.0835, 0.1010, 0.1055))
+            let line = hairline(p)
+            // Cut close at the neck: the mass thins to nothing instead of ending in a step.
+            if k.hair == 2 || k.hair == 3 { base = base + 0.0050 * ramp(1.676, 1.626, p.y) * ramp(0.010, -0.030, p.z) }
+            let nape = fmax(1.6220 - p.y, p.z - 0.0140 - (p.y - 1.640) * 0.9)
+            let ear = 0.0 - egg(m, v(0.084, 1.652, -0.004), v(0.018, 0.034, 0.022))
+            let short = smax(smax(base, fmax(line, nape), 0.006), ear, 0.006)
+            match k.hair {
+                // Vale: long top swept back over a close undercut.
+                1 => {
+                    let q = v(p.x / 0.0820, (p.y - 1.6950) / 0.0990, (p.z + 0.0140) / 0.1040)
+                    let l = fmax(q.length(), 0.001)
+                    let th = std.f32.asin(std.f32.clamp(q.x / l, -1.0, 1.0))
+                    let f = std.f32.atan2(q.y, q.z)
+                    let g = if f < -0.8 { f + std.f32.TAU } else { f }
+                    let mass = (l - crest(k, th, g) + 0.030 * ramp(0.7, 0.4, g)) * 0.080 + 0.0012 * (th * 60.0).sin()
+                    let top = smax(smax(mass, line, 0.010), fmax(th.abs() - 0.92, g - 3.35) * 0.085, 0.010)
+                    smin(top, short + 0.0056, 0.005)
+                }
+                // Slicked back.
+                2 => short + 0.0042 + 0.0008 * (p.x * 260.0).sin()
+                // Pulled tight; the braid is built from strands.
+                3 => smin(short + 0.0042 + 0.0008 * (p.x * 260.0).sin(), egg(p, v(0.0, 1.7050, -0.1130), v(0.0230, 0.0220, 0.0200)), 0.010)
+                // Eight-panel cap, brim forward, cropped hair beneath it.
+                4 => {
+                    let a = std.f32.atan2(p.x, p.z + 0.006)
+                    let seam = 0.0018 * ramp(0.965, 1.0, (a * 4.0).cos())
+                    let dome = smax(egg(p, v(0.0, 1.7220, -0.0060), v(0.0940, 0.0820, 0.1080)) - 0.004 * ramp(1.76, 1.72, p.y) + seam, 1.7040 - p.y, 0.005)
+                    let band = smax(smax(egg(p, v(0.0, 1.7050, -0.0060), v(0.0925, 0.0980, 0.1065)), 1.7000 - p.y, 0.003), p.y - 1.7200, 0.003)
+                    let by = p.y - (1.7060 - 1.9 * p.x * p.x - 0.09 * (p.z - 0.09))
+                    let brim = smax(by.abs() - 0.0028, smax(cone(v(p.x, 0.0, p.z), v(0.0, 0.0, 0.070), v(0.0, 0.0, 0.100), 0.0760, 0.0720), 0.070 - p.z, 0.01), 0.004)
+                    let knob = p.sub(v(0.0, 1.8060, -0.006)).length() - 0.0075
+                    smin(smin(smin(smin(dome, band, 0.002), brim, 0.004), knob, 0.003), short + 0.0060, 0.003)
+                }
+                _ => short + 0.005
+            }
+        }
+        .Shirt => {
+            let d = torso(p, b) + 0.010 + 0.016 * ramp(1.462, 1.492, p.y)
+            let fold = 0.0016 * (p.y * 70.0 + m.x * 60.0).sin() * ramp(0.014, 0.03, m.x)
+            d + fold - 0.0014 * ramp(0.0140, 0.0125, m.x) * ramp(0.0, 0.03, p.z)
+        }
+        .Collar => {
+            // A band, and a leaf folded down over it that ends in two pressed points.
+            let q = v(p.x, p.y, p.z + 0.012)
+            let r = (q.x * q.x + q.z * q.z * 0.94).sqrt()
+            let a = std.f32.atan2(m.x, q.z)
+            let girth = 0.0715 * (0.60 + 0.40 * b)
+            let top = 1.5270 - 0.0100 * ramp(1.2, 0.1, a)
+            // Behind the neck it hugs, so that it stays inside the coat collar.
+            let back = if k.vest { 0.0 } else { ramp(0.9, 1.7, a) }
+            let ring = smax((r - girth - (1.505 - p.y) * 0.25 * (1.0 - back)).abs() - 0.0030, fmax(p.y - top, 1.4560 - p.y), 0.002)
+            let fall = top - p.y
+            let leaf = smax((r - girth - 0.0030 + 0.0016 * back - fall * (0.46 - 0.44 * back)).abs() - 0.0021, fmax(p.y - top, 1.4860 - 0.0400 * ramp(1.10, 0.42, a) - p.y), 0.002)
+            leaf = smax(leaf, (0.10 + fall * 5.2 - a) * 0.075, 0.002)
+            smin(ring, leaf, 0.002) * 0.9
+        }
+        .Tie => {
+            let t = sat((1.462 - p.y) / 0.340)
+            let half = mixf(0.0120, 0.0300, t)
+            let body = torso(p, b) + 0.004
+            let puff = 0.0050 * (1.0 - (m.x / half) * (m.x / half)) - 0.0026 * ramp(0.006, 0.0, m.x) * ramp(0.30, 0.0, t)
+            let point = fmax(p.y - 1.462, (1.092 + m.x * 0.8) - p.y)
+            let blade = smax(smax(body - puff, 0.0 - body - 0.004, 0.001), fmax(m.x - half, point), 0.0022)
+            let kh = mixf(0.0110, 0.0200, sat((p.y - 1.446) / 0.044))
+            let u = m.x / kh
+            let knot = smax(smax(torso(p, b) - 0.0135 * (1.0 - 0.45 * u * u), m.x - kh, 0.006), fmax((p.y - 1.4680).abs() - 0.0220, 0.0 - p.z), 0.006)
+            smin(smax(blade, 0.0 - p.z, 0.002), knot, 0.002)
+        }
+        .Jacket => {
+            let d = torso(p, b)
+            let front = ramp(0.0, 0.03, p.z)
+            let e = vee(p.y, k)
+            d = d - drape(p) - (if k.vest { -0.003 } else { 0.0 })
+            // The collar takes over at the neck.
+            d = d + 0.022 * ramp(1.476, 1.500, p.y)
+            // Sink below the shirt inside the V, with the fold standing proud of it.
+            let vlow: f32 = if k.vest { 1.225 } else { 1.140 }
+            if !k.sport { d = d + 0.028 * front * ramp(e + 0.010, e, m.x) * ramp(vlow - 0.004, vlow + 0.016, p.y) }
+            // Left side laps over the right; darts and side seams.
+            let low: f32 = if k.hem > 0.0 { 0.965 } else if k.vest { 0.950 } else if k.sport && !k.armor { 0.945 } else { 0.835 }
+            // Bomber: blouses out, then gathers into a ribbed band.
+            if k.sport && !k.armor { d = d - 0.0100 * ramp(1.10, 1.03, p.y) * ramp(0.985, 1.000, p.y) - (0.0030 + 0.0012 * (std.f32.atan2(p.x, p.z) * 90.0).sin()) * ramp(0.990, 0.984, p.y) }
+            if k.sport { d = d - 0.0028 * front * ramp(0.0075, 0.0055, m.x) }
+            else { d = d - 0.0034 * front * ramp(0.0110, 0.0128, p.x) * ramp(vlow + 0.01, vlow - 0.01, p.y) }
+            d = d + 0.0016 * ramp(0.0028, 0.0008, (m.x - 0.082 - (1.12 - p.y) * 0.05).abs()) * front * ramp(1.27, 1.24, p.y)
+            d = d + 0.0018 * ramp(0.0028, 0.0008, m.x) * (1.0 - front)
+            if k.vest {
+                // Cut away at the shoulder, two points at the hem.
+                d = smax(d, m.x - 0.150 + 0.20 * fmax(1.40 - p.y, 0.0) * ramp(1.18, 1.30, p.y), 0.006)
+                low = if p.z > 0.0 { 0.985 - 0.050 * ramp(0.055, 0.0, (m.x - 0.040).abs()) } else { 0.985 }
+            }
+            let hem = low - p.y
+            if k.hem <= 0.0 && !k.vest && !k.sport { hem = smax(hem, (0.0 - m.x + fmax(0.975 - p.y, 0.0) * 0.55) * 0.8 - (if p.z > 0.0 { 0.002 } else { 1.0 }), 0.012) }
+            smax(d, hem, 0.005)
+        }
+        .Lapel => {
+            let d = torso(p, b) - drape(p)
+            let roll = 0.0045 * ramp(0.05, 0.0, m.x - vee(p.y, k))
+            let cut = if k.vest { poly([-0.004, 1.218, 0.060, 1.436, 0.064, 1.476, 0.090, 1.470, 0.096, 1.430, 0.074, 1.340, 0.020, 1.236], m.x, p.y) }
+                else {
+                    let low = poly([-0.004, 1.128, 0.0695, 1.440, 0.0920, 1.430, 0.1400, 1.4560, 0.1240, 1.3900, 0.0720, 1.2600, 0.0200, 1.1460], m.x, p.y)
+                    let top = poly([0.0705, 1.4460, 0.0600, 1.5000, 0.0820, 1.5080, 0.1220, 1.4720, 0.1160, 1.4540, 0.0930, 1.4370], m.x, p.y)
+                    fmin(low, top)
+                }
+            smax(patch(d, 0.0015, 0.0062 + roll, cut, 0.0024), 0.0 - p.z - 0.012, 0.003) * 0.9
+        }
+        .Stand => {
+            // Coat collar. Vale wears it up.
+            let q = v(p.x, p.y, p.z + 0.014)
+            let r = (q.x * q.x + q.z * q.z * 0.92).sqrt()
+            let a = std.f32.atan2(q.x.abs(), q.z)
+            if k.hem > 0.0 {
+                let y = p.y - 1.470
+                let bow = 0.0750 * (0.7 + 0.3 * b) + y * 0.40 + 0.006 * (y * 24.0).sin() + 0.0025 * (a * 9.0).sin() * ramp(0.03, 0.10, y)
+                let top = 1.5550 + 0.0450 * ramp(0.7, 2.3, a) - p.y
+                let edge = (a - (0.92 - y * 3.2)) * 0.075
+                smax(smax((r - bow).abs() - 0.0042, 0.0 - fmin(top, p.y - 1.455), 0.005), 0.0 - edge, 0.005) * 0.85
+            } else if k.sport {
+                let y = p.y - 1.470
+                smax(smax((r - 0.0720 * (0.6 + 0.4 * b) - y * 0.16).abs() - 0.0065, 0.0 - fmin(1.5380 - p.y, p.y - 1.450), 0.006), (0.10 + y * 1.4 - a) * 0.07, 0.005) * 0.85
+            } else {
+                let y = p.y - 1.470
+                let fold = 0.0790 * (0.6 + 0.4 * b) - y * 0.24
+                smax(smax((r - fold).abs() - 0.0052, 0.0 - fmin(1.5180 - p.y, p.y - 1.440), 0.006), (0.95 - a) * 0.07, 0.006) * 0.85
+            }
+        }
+        .Flaps => {
+            // Pocket flaps, breast welt, epaulettes: sewn on, so they stand off the cloth.
+            let d = torso(p, b) - drape(p)
+            let y0: f32 = if k.vest { 1.075 } else { 1.020 }
+            let hip = poly([0.075, y0, 0.150, y0 + 0.006, 0.152, y0 - 0.036, 0.076, y0 - 0.044], m.x, p.y)
+            let welt = poly([0.066, 1.330, 0.118, 1.342, 0.118, 1.326, 0.066, 1.314], p.x, p.y)
+            let f = smax(patch(d, 0.0005, 0.0046, fmin(hip, welt), 0.0024), 0.0 - p.z, 0.003)
+            if k.hem > 0.0 {
+                let belt = smax(patch(d, 0.0005, 0.0165, fmax((p.y - 1.002).abs() - 0.0200, m.x - 0.118), 0.0028), p.z + 0.02, 0.004)
+                let q = v(m.x - 0.105 * b, 0.0, p.z + 0.006)
+                let tab = patch(d, 0.0005, 0.0066, fmax(fmax(q.z.abs() - 0.0200 + q.x * 0.06, q.x.abs() - 0.0560), 1.44 - p.y), 0.0030)
+                f = fmin(f, fmin(belt, tab))
+            }
+            f * 0.9
+        }
+        .Skirt => {
+            let r = (p.x * p.x + p.z * p.z * 1.5).sqrt()
+            let sr = skirt_r(p, b, k.hem)
+            let t = sat((1.02 - p.y) / (1.02 - k.hem))
+            let wall = ((r - sr).abs() - 0.0044 - 0.0016 * ramp(k.hem + 0.024, k.hem + 0.018, p.y)) * 0.72
+            // The open front, swept back a little, and a vent behind.
+            let gap = ((p.z * (0.42 + 0.22 * t)) - m.x) * 0.80 + 0.014
+            if p.z < 0.0 { gap = fmin(0.800 - p.y, 0.0060 + (0.80 - p.y) * 0.05 - (p.x - 0.004).abs()) }
+            let hem = k.hem + 0.012 * (std.f32.atan2(p.x, p.z) * 3.0).cos() - p.y
+            let d = smax(smax(wall, gap, 0.005), fmax(hem, p.y - 1.03), 0.005)
+            let a = std.f32.atan2(m.x, p.z) * 0.20
+            let flap = poly([0.215, 0.935, 0.312, 0.945, 0.314, 0.890, 0.216, 0.880], a, p.y)
+            smin(d, smax((r - sr - 0.0070).abs() - 0.0030, flap, 0.003) * 0.72, 0.002)
+        }
+        .Sleeves => {
+            // From a round head centred on the joint, over the muscle, to the elbow.
+            let d = smin(cone(m, v(0.200, 1.4560, -0.002), v(0.262, 1.390, -0.004), 0.0520 * b, 0.0570 * b), cone(m, v(0.262, 1.390, -0.004), v(0.393, 1.230, -0.004), 0.0570 * b, 0.0510 * b), 0.010)
+            d = smin(d, cone(m, v(0.393, 1.230, -0.004), v(0.560, 1.030, 0.0), 0.0505 * b, 0.0400 * b), 0.022)
+            // Stacked creases inside the elbow, long twists down the arm.
+            let q = m.sub(v(0.393, 1.230, 0.0))
+            let s = q.dot(v(0.660, -0.751, 0.0))
+            let across = q.dot(v(0.751, 0.660, 0.0))
+            let inner = ramp(-0.030, 0.045, p.z)
+            d = d + 0.0042 * (s * 150.0 + across * 30.0).sin() * ramp(0.085, 0.0, s.abs()) * (0.35 + 0.65 * inner)
+            d = d + 0.0024 * (s * 34.0 + std.f32.atan2(across, p.z) * 2.0).sin() * ramp(0.05, 0.13, s.abs())
+            let l = fore(m)
+            if k.vest { d = d - 0.0090 * ramp(-0.150, -0.090, l.x) * ramp(-0.030, -0.050, l.x) }
+            d = d + 0.0015 * ramp(0.0026, 0.0008, (l.y + 0.012).abs()) * ramp(-0.10, -0.08, l.x)
+            smax(d, l.x + 0.0170, 0.005)
+        }
+        .Stripe => {
+            // Piping that catches the light: down the arms, across the shoulders, round the cuffs.
+            let sl = wear_field(Wear { piece: .Sleeves, k }, p)
+            let l = fore(m)
+            let ua = m.sub(v(0.186, 1.430, -0.004))
+            let out = ua.dot(v(0.695, 0.719, 0.0))
+            let along = ua.dot(v(0.719, -0.695, 0.0))
+            let arm = patch(sl, -0.002, 0.0046, fmax(fmax(p.z.abs() - 0.0085, 0.010 - out), fmax(0.030 - along, along - 0.260)), 0.002)
+            let cuff = patch(sl, -0.002, 0.0046, fmax((l.x + 0.050).abs() - 0.0060, -1.0), 0.002)
+            let d = torso(p, b) - drape(p)
+            let yoke = patch(d, -0.002, 0.0046, fmax((p.y - 1.330).abs() - 0.0060, if p.z < 0.0 { m.x - 0.140 } else { fmax(0.050 - m.x, m.x - 0.132) }), 0.002)
+            fmin(fmin(arm, cuff), yoke)
+        }
+        .Cuffs => {
+            let l = fore(m)
+            let d = cone(l, v(-0.060, 0.0, 0.0), v(0.0060, 0.0, 0.0), 0.0345 * b, 0.0345 * b) + 0.0010 * ramp(0.0030, 0.0014, (l.x - 0.0005).abs())
+            smax(d, l.x - 0.0060, 0.003)
+        }
+        .Hands => hand(fore(m), k.glove.r > 0.2)
+        .Trousers => {
+            let d = cone(m, v(0.0860, 0.930, -0.002), v(0.1040, 0.505, 0.010), 0.0880 * b, 0.0610 * b)
+            d = smin(d, cone(m, v(0.1040, 0.505, 0.010), v(0.1100, 0.100, -0.018), 0.0610 * b, 0.0490 * b), 0.022)
+            d = smin(d, egg(p, v(0.0, 0.955, -0.006), v(0.134 * b, 0.090, 0.099 * b)), 0.045)
+            d = smin(d, egg(m, v(0.062, 0.905, -0.062), v(0.068, 0.075, 0.050)), 0.04)
+            // Pressed crease, fanned folds at the crotch, stacked breaks at the knee and shoe.
+            let crease = 0.0040 * ramp(0.0060, 0.0, (m.x - 0.105).abs()) * ramp(0.0, 0.03, p.z.abs())
+            let knee = 0.0040 * (p.y * 135.0 + m.x * 45.0).sin() * ramp(0.10, 0.0, (p.y - 0.500).abs()) * ramp(0.02, -0.03, p.z)
+            let stack = 0.0046 * (p.y * 128.0 + p.z * 38.0).sin() * ramp(0.24, 0.10, p.y)
+            let fan = 0.0036 * (std.f32.atan2(m.x - 0.01, 0.90 - p.y) * 13.0).sin() * ramp(0.16, 0.05, (p.y - 0.86).abs()) * ramp(0.0, 0.05, p.z) * ramp(0.035, 0.095, ((m.x - 0.01) * (m.x - 0.01) + (0.90 - p.y) * (0.90 - p.y)).sqrt())
+            let seam = 0.0016 * ramp(0.0026, 0.0008, (p.z + 0.004).abs()) * ramp(0.10, 0.12, m.x)
+            smax(d - crease + knee + stack + fan + seam, 0.070 - p.y + 0.22 * fmax(p.z, 0.0) * 0.2, 0.005)
+        }
+        .Shoes => {
+            if k.sport {
+                let d = smin(egg(m, v(0.1135, 0.0480, 0.0780), v(0.0430, 0.0370, 0.1020)), egg(m, v(0.1100, 0.0640, -0.0260), v(0.0390, 0.0560, 0.0480)), 0.035)
+                d = smin(d, cone(m, v(0.1110, 0.0900, 0.0300), v(0.1100, 0.1150, 0.0100), 0.0330, 0.0370), 0.02)
+                let panel = 0.0024 * ramp(0.0, 0.004, 0.0 - poly([-0.060, 0.030, -0.010, 0.074, 0.040, 0.060, 0.090, 0.040, 0.060, 0.026], p.z, p.y))
+                smax(smax(d - panel, 0.022 - p.y, 0.004), p.y - 0.118, 0.006)
+            } else {
+                let d = smin(egg(m, v(0.1145, 0.0350, 0.1020), v(0.0410, 0.0290, 0.0800)), egg(m, v(0.1100, 0.0560, -0.0280), v(0.0360, 0.0540, 0.0450)), 0.034)
+                d = smin(d, cone(m, v(0.1120, 0.0580, 0.0300), v(0.1105, 0.0900, 0.0000), 0.0330, 0.0360), 0.022)
+                // Toe cap and facing seams.
+                let cap = 0.0013 * ramp(0.0022, 0.0006, (p.z - 0.118 + 9.0 * (m.x - 0.1145) * (m.x - 0.1145)).abs())
+                let face = 0.0016 * ramp(0.0, 0.003, 0.0 - fmax((m.x - 0.112).abs() - 0.0200, fmax(0.012 - p.z, p.z - 0.078)))
+                smax(smax(d + cap - face, 0.014 - p.y, 0.003), p.y - 0.104, 0.006)
+            }
+        }
+        .Soles => {
+            let f = v(m.x, 0.0, p.z)
+            let out = smin(cone(f, v(0.1100, 0.0, -0.0290), v(0.1110, 0.0, 0.0300), 0.0385, 0.0350), cone(f, v(0.1145, 0.0, 0.0820), v(0.1140, 0.0, 0.1320), 0.0440, 0.0400), 0.030)
+            if k.sport {
+                let grooves = 0.0025 * ramp(0.5, 0.9, (p.z * 420.0).sin().abs())
+                smax(out - 0.0050 + grooves * ramp(0.014, 0.010, p.y), fmax(p.y - (0.0300 + 0.0060 * ramp(0.02, -0.05, p.z)), 0.0 - p.y), 0.006)
+            } else {
+                let welt = smax(out - 0.0030, fmax(p.y - 0.0200, 0.0120 - p.y), 0.0035)
+                let heel = smax(smax(out - 0.0010, p.z - 0.004, 0.003), fmax(p.y - 0.0140, 0.0 - p.y), 0.003)
+                let ball = smax(smax(out - 0.0010, 0.030 - p.z, 0.02), fmax(p.y - 0.0140, 0.0040 - p.y), 0.003)
+                fmin(welt, fmin(heel, ball))
+            }
+        }
+        .Frames => {
+            let shell = egg(p, v(0.0, 1.6600, -0.0050), v(0.0830, 0.1300, 0.1000))
+            let lens = rbox(v(m.x, p.y, 0.0), v(0.0325, 1.6665, 0.0), v(0.0225, 0.0140, 0.5), 0.0100)
+            let rim = smax(shell.abs() - 0.0026, lens.abs() - 0.0019, 0.0014)
+            let bridge = cone(m, v(0.0, 1.6710, 0.0965), v(0.0110, 1.6700, 0.0935), 0.0020, 0.0018)
+            let arm = cone(m, v(0.0540, 1.6730, 0.0720), v(0.0810, 1.6700, -0.0020), 0.0022, 0.0019)
+            fmin(smin(fmax(rim, 0.03 - p.z), bridge, 0.002), arm)
+        }
+        .Lenses => {
+            let shell = egg(p, v(0.0, 1.6600, -0.0050), v(0.0830, 0.1300, 0.1000))
+            fmax(fmax(shell.abs() - 0.0012, 0.03 - p.z), rbox(v(m.x, p.y, 0.0), v(0.0325, 1.6665, 0.0), v(0.0220, 0.0135, 0.5), 0.0100))
+        }
+        .Mask => {
+            // Porcelain over the whole face, cut from the face it hides.
+            let h = head(p, Look { nose: 1.5, brow: 1.4, lip: 1.25, jaw: 0.96, ..k })
+            let cut = poly([0.0, 1.7560, 0.044, 1.7440, 0.0660, 1.7050, 0.0700, 1.6500, 0.0560, 1.6000, 0.0260, 1.5640, 0.0, 1.5590], m.x, p.y)
+            let edge = smax(cut, 0.006 - p.z, 0.01)
+            let hole = poly([0.0130, 1.6590, 0.0230, 1.6700, 0.0420, 1.6760, 0.0520, 1.6780, 0.0440, 1.6620, 0.0300, 1.6550], m.x, p.y)
+            let lip = 0.0014 * ramp(0.006, 0.002, hole)
+            let d = smax(smax(h - 0.0072 - lip - 0.0012 * ramp(-0.006, -0.002, cut), 0.0032 - h, 0.002), edge, 0.0032)
+            smax(d, 0.0 - hole, 0.0024) * 0.9
+        }
+        .Helmet => {
+            let skull = egg(p, v(0.0, 1.6900, -0.0040), v(0.1080, 0.1220, 0.1300))
+            let d = smin(skull, rbox(p, v(0.0, 1.6120, 0.0220), v(0.0780, 0.0660, 0.0820), 0.0340), 0.05)
+            // Brow plate, cheek plates, crest: separate sheets bolted over the shell.
+            let brow = poly([0.0, 1.7360, 0.0600, 1.7500, 0.1060, 1.7080, 0.1040, 1.6900, 0.0500, 1.6850, 0.0, 1.6850], m.x, p.y)
+            let cheek = poly([0.0220, 1.6440, 0.0780, 1.6500, 0.1040, 1.6440, 0.0960, 1.5760, 0.0500, 1.5440, 0.0160, 1.5560], m.x, p.y)
+            let bolt = smax(d - 0.0072, fmin(brow, cheek), 0.004)
+            bolt = smax(bolt, 0.012 - p.z, 0.004)
+            let back = smax(d - 0.0060, fmax(poly([0.0, 1.70, 0.070, 1.69, 0.092, 1.62, 0.076, 1.545, 0.0, 1.535], m.x, p.y), p.z + 0.030), 0.004)
+            let crest = smax(rbox(p, v(0.0, 1.7900, -0.0150), v(0.0110, 0.0420, 0.1080), 0.0080), egg(p, v(0.0, 1.70, -0.010), v(0.20, 0.140, 0.146)), 0.006)
+            let slot = rbox(p, v(0.0, 1.6680, 0.1300), v(0.0720, 0.0100, 0.0420), 0.0060)
+            let vents = fmax(rbox(v(p.x, (p.y - 1.583 + 0.0055 * 20.0) % 0.0110 - 0.0055, p.z), v(0.0, 0.0, 0.110), v(0.0170, 0.0020, 0.030), 0.0018), (p.y - 1.588).abs() - 0.017)
+            smax(smax(fmin(fmin(smin(d, crest, 0.010), bolt), back), 0.0 - slot, 0.004), 0.0 - vents, 0.0015) * 0.9
+        }
+        .Visor => fmax(egg(p, v(0.0, 1.690, -0.004), v(0.1020, 0.1160, 0.1240)), rbox(p, v(0.0, 1.6680, 0.1000), v(0.0760, 0.0130, 0.0600), 0.0060))
+        .Breast => {
+            let d = torso(p, b)
+            let pec = poly([0.0, 1.4300, 0.0520, 1.4580, 0.1040, 1.4420, 0.1360, 1.3700, 0.1300, 1.3000, 0.0620, 1.2680, 0.0, 1.2560], m.x, p.y)
+            let keel = 0.012 * ramp(0.050, 0.0, m.x)
+            let front = patch(d, 0.004, 0.0240 + keel, pec, 0.010)
+            let bp = poly([0.0, 1.4700, 0.0900, 1.4560, 0.1380, 1.3800, 0.1240, 1.2300, 0.0560, 1.1500, 0.0, 1.1400], m.x, p.y)
+            let back = patch(d, 0.004, 0.0230 + 0.008 * ramp(0.016, 0.006, m.x), bp, 0.010)
+            let groove = 0.0040 * ramp(0.0030, 0.0008, (pec + 0.0140).abs()) + 0.0050 * ramp(0.0030, 0.0008, (p.y - 1.345 - 0.10 * m.x).abs()) * ramp(0.018, 0.022, m.x)
+            if p.z > 0.0 { front + groove } else { smin(back, back, 0.001) + 0.0040 * ramp(0.0030, 0.0008, (p.y - 1.33 + m.x * 0.3).abs()) }
+        }
+        .Lames => {
+            // Overlapping bands down the belly and tassets on the hips.
+            let d = torso(p, b)
+            let out: f32 = 1.0
+            for i in 0..4 {
+                let y = 1.232 - i.to_f32() * 0.052
+                let flare = 0.0100 + 0.0600 * fmax(y + 0.020 - p.y, 0.0)
+                out = fmin(out, patch(d, 0.003, flare + 0.0060, fmax((p.y - y + 0.10 * m.x * m.x * 6.0).abs() - 0.0310, m.x - 0.146 * b), 0.006))
+            }
+            let hip = m.sub(v(0.150 * b, 0.930, 0.010))
+            for i in 0..2 {
+                let y = 0.0 - i.to_f32() * 0.075
+                out = fmin(out, smax((egg(hip.sub(v(0.0, y, 0.0)), v(-0.045, 0.0, 0.0), v(0.105 + i.to_f32() * 0.006, 0.120, 0.118))).abs() - 0.0060, fmax((hip.y - y).abs() - 0.0480, fmax(0.012 - hip.x, hip.z.abs() - 0.090)), 0.006))
+            }
+            out * 0.85
+        }
+        .Pauldrons => {
+            let out: f32 = 1.0
+            for i in 0..3 {
+                let g = i.to_f32()
+                let c = v(0.206 * b + g * 0.026, 1.452 - g * 0.036, 0.0)
+                let s = egg(m, c, v(0.0960 - g * 0.007, 0.0860 - g * 0.005, 0.1060 - g * 0.006))
+                let cutp = m.sub(c).dot(v(0.719, -0.695, 0.0))
+                out = fmin(out, smax(smax(s - 0.0060, -0.034 - s, 0.003), fmax(fmax(cutp - 0.036, 0.0 - cutp - (if i == 0 { 0.085 } else { 0.060 })), 0.0 - m.sub(c).dot(v(0.695, 0.719, 0.0)) - 0.034), 0.006))
+            }
+            let rim = smax(cone(m, v(0.150 * b, 1.502, -0.050), v(0.150 * b, 1.502, 0.050), 0.0100, 0.0100), -1.0, 0.001)
+            // Forearm guards share the arm's own frame.
+            let l = fore(m)
+            let g = smax(smax(cone(l, v(-0.215, 0.0, 0.0), v(-0.040, 0.0, 0.0), 0.0700, 0.0560), 0.0 - cone(l, v(-0.215, 0.0, 0.0), v(-0.040, 0.0, 0.0), 0.0600, 0.0470), 0.003), fmax(fmax(-0.205 - l.x, l.x + 0.045), -0.006 - l.y), 0.005)
+            g = g + 0.0040 * ramp(0.0030, 0.0008, ((l.x + 0.125).abs() - 0.045).abs())
+            fmin(fmin(out, rim), g) * 0.88
+        }
+        .Greaves => {
+            let th = cone(m, v(0.098, 0.850, 0.004), v(0.104, 0.560, 0.012), 0.0980 * b, 0.0800 * b)
+            let thigh = smax(patch(th, -0.010, 0.0010, poly([-0.052, 0.800, 0.052, 0.800, 0.046, 0.620, 0.0, 0.590, -0.046, 0.620], m.x - 0.104, p.y), 0.006), 0.010 - p.z, 0.006)
+            let kn = smax(egg(m, v(0.1050, 0.5050, 0.0420), v(0.0640, 0.0700, 0.0540)), 0.026 - p.z, 0.008) - 0.006 * ramp(0.012, 0.0, (m.x - 0.105).abs())
+            let sh = cone(m, v(0.106, 0.440, 0.012), v(0.110, 0.130, -0.012), 0.0730 * b, 0.0600 * b)
+            let shin = smax(patch(sh - 0.008 * ramp(0.016, 0.0, (m.x - 0.108).abs()), -0.014, 0.0, poly([-0.058, 0.430, 0.058, 0.430, 0.050, 0.150, 0.0, 0.120, -0.050, 0.150], m.x - 0.108, p.y), 0.006), 0.0 - p.z - 0.004, 0.006)
+            let toe = smax(egg(m, v(0.1140, 0.0360, 0.0900), v(0.0540, 0.0440, 0.1080)), fmax(0.024 - p.y, 0.050 - p.z), 0.006)
+            fmin(fmin(thigh, kn), fmin(shin, toe)) * 0.9
+        }
+        .Sash => {
+            let d = torso(p, b) - (if k.vest { 0.001 } else { 0.003 })
+            let over: f32 = if k.hem > 0.0 && !k.mask { 0.0130 } else { 0.0 }
+            let y = p.y - (if over > 0.0 { 1.006 } else { 0.985 }) + (if k.mask { 0.03 * p.x } else { 0.0 })
+            let half: f32 = if k.mask { 0.034 } else if over > 0.0 { 0.0220 } else { 0.0180 }
+            let pleat: f32 = if k.mask { 0.0022 * (y * 330.0).sin() } else { 0.0 }
+            patch(d + pleat, -0.004, 0.0062 + over, y.abs() - half, 0.003)
+        }
+        .Strap => {
+            // One strap from the left shoulder to the right hip.
+            let d = torso(p, b) - drape(p)
+            let line = p.x * 0.766 - (p.y - 1.250) * 0.643
+            patch(d, -0.002, 0.0078, line.abs() - 0.0190, 0.003) + 0.0014 * ramp(0.0024, 0.0008, (line.abs() - 0.0140).abs())
+        }
+        .Pack => {
+            if k.armor {
+                let y = p.y - 1.300
+                let d = rbox(p, v(0.0, 1.3000, -0.2050 * b), v(0.0950, 0.1100, 0.0360), 0.0200)
+                let can = fmin(cone(m, v(0.062, 1.210, -0.252 * b), v(0.062, 1.385, -0.252 * b), 0.0300, 0.0300), rbox(p, v(0.0, 1.300, -0.246 * b), v(0.024, 0.080, 0.016), 0.008))
+                smin(d, can, 0.004) + 0.0030 * ramp(0.0026, 0.0008, ((y.abs()) - 0.055).abs())
+            } else {
+                // Slim courier pack: moulded shell with ribs.
+                let d = rbox(p, v(0.0, 1.2600, -0.1650), v(0.0880, 0.1350, 0.0380), 0.0320)
+                let rib = 0.0040 * ramp(0.55, 0.95, ((p.y - 1.26) * 95.0 + m.x * 30.0).cos()) * ramp(0.075, 0.060, m.x) * ramp(-0.185, -0.195, p.z)
+                d - rib
+            }
+        }
+    }
+}

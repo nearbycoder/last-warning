@@ -1,0 +1,655 @@
+/// Machines, lights and signs: everything in the room with a plug or a flame.
+namespace lw_assets
+
+fn Model.ring(mut m: Model, r: f32, t: f32, n: u64, k: u64, xf: bloodshot.Transform3D, p: Paint) { m.add_at(bloodshot.mesh_torus(r, t, n, k), xf, p) }
+/// Round off the corners of a polyline by `r`, `n` points to a corner. Bent glass, bent pipe.
+fn bent(p: [bloodshot.V3], r: f32, n: u64) -> Vec<bloodshot.V3> {
+    let o: Vec<bloodshot.V3> = [p[0]]
+    for i in 1..p.len - 1 {
+        let a = p[i - 1].sub(p[i])
+        let b = p[i + 1].sub(p[i])
+        let k = fmin(r, fmin(a.length(), b.length()) * 0.48)
+        let s = p[i].add(a.unit().mul(k))
+        let e = p[i].add(b.unit().mul(k))
+        for j in 0..n + 1 { let t = fl(j) / fl(n); o.push(s.mul((1.0 - t) * (1.0 - t)).add(p[i].mul(2.0 * t * (1.0 - t))).add(e.mul(t * t))) }
+    }
+    o.push(p[p.len - 1])
+    o
+}
+fn facet(mut t: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3) {
+    let n = b.sub(a).cross(c.sub(a))
+    if n.length() < 0.0000000001 { return }
+    let k = t.positions.len()
+    let u = n.unit()
+    t.vertex(a, u, 0.0, 0.0); t.vertex(b, u, 0.0, 0.0); t.vertex(c, u, 0.0, 0.0)
+    t.triangle(k, k + 1, k + 2)
+}
+/// Cut crystal hanging from the origin: rings of (radius, y) from the bottom up, every face flat.
+fn crystal(q: [f32], n: u64) -> bloodshot.Mesh3D {
+    let t = bloodshot.Mesh3D {}
+    for j in 1..q.len / 2 {
+        for i in 0..n {
+            let a = fl(i) * std.f32.TAU / fl(n)
+            let b = fl(i + 1) * std.f32.TAU / fl(n)
+            let r0 = q[j * 2 - 2]
+            let r1 = q[j * 2]
+            let c = [v(a.sin() * r0, q[j * 2 - 1], a.cos() * r0), v(b.sin() * r0, q[j * 2 - 1], b.cos() * r0), v(b.sin() * r1, q[j * 2 + 1], b.cos() * r1), v(a.sin() * r1, q[j * 2 + 1], a.cos() * r1)]
+            if r0 < 0.0001 { facet(mut t, c[0], c[2], c[3]); continue }
+            if r1 < 0.0001 { facet(mut t, c[0], c[1], c[2]); continue }
+            let o = c[1].sub(c[0]).cross(c[3].sub(c[0])).unit()
+            face4(mut t, c, [o, o, o, o])
+        }
+    }
+    t
+}
+
+// ── sound ───────────────────────────────────────────────────────────────────────────────────────────
+
+/// A driver in its basket, facing +Z at the origin.
+fn Model.driver(mut m: Model, r: f32, x: f32, y: f32, z: f32, d: u32) {
+    let n = seg(d, 36)
+    let f = facing(x, y, z)
+    let hoop = ink(26, 26, 30, 0.46)
+    m.lathe([pr(r * 1.12, 0.0), pr(r * 1.12, 0.010), pr(r * 1.09, 0.016), pr(r * 1.02, 0.017), pr(r * 1.00, 0.010)], n, f, hoop)
+    // Rolled surround, ribbed cone, dust cap.
+    m.lathe([pr(r * 1.00, 0.008), pr(r * 0.985, 0.020), pr(r * 0.94, 0.027), pr(r * 0.895, 0.020), pr(r * 0.88, 0.006)], n, f, rubber())
+    m.lathe([pr(r * 0.885, 0.007), pr(r * 0.72, -0.020), pr(r * 0.71, -0.016), pr(r * 0.70, -0.024), pr(r * 0.52, -0.052), pr(r * 0.51, -0.048), pr(r * 0.50, -0.056), pr(r * 0.33, -0.082)], n, f, ink(78, 72, 74, 0.60))
+    m.lathe([pr(r * 0.335, -0.084), pr(r * 0.30, -0.060), pr(r * 0.20, -0.042), pr(0.0, -0.036)], n, f, alloy(150, 118, 70, 0.34))
+    m.ring(r * 1.045, 0.0055, segs(d, 40), if d == 0 { 6 } else { 4 }, f.compose(at(0.0, 0.017, 0.0)), Paint { emit: 0.55, ..glow(70, 140, 255) })
+    if d == 0 { for i in 0..8 { let a = (fl(i) + 0.5) * 0.7854; m.stud(0.010, 0.006, 6, f.compose(at(a.sin() * r * 1.085, 0.014, a.cos() * r * 1.085)), steel()) } }
+}
+/// A `w` by `h` board with a round hole of radius `r`, facing +Z.
+fn holed(w: f32, h: f32, r: f32, n: u64) -> bloodshot.Mesh3D {
+    let t = bloodshot.Mesh3D {}
+    for i in 0..n {
+        let q: Vec<bloodshot.V3> = []
+        for k in 0..2 {
+            let a = (fl(i + k) + 0.5) * std.f32.TAU / fl(n)
+            let s = a.sin()
+            let c = a.cos()
+            let far = fmin(w * 0.5 / fmax(s.abs(), 0.0001), h * 0.5 / fmax(c.abs(), 0.0001))
+            q.push(v(s * r, c * r, 0.0))
+            q.push(v(s * far, c * far, 0.0))
+        }
+        facet(mut t, q[0], q[1], q[3]); facet(mut t, q[0], q[3], q[2])
+        // Where a side of the board turns a corner between two spokes, fill it.
+        let e = v(if q[1].x.abs() > w * 0.4999 { q[1].x } else { q[3].x }, if q[1].y.abs() > h * 0.4999 { q[1].y } else { q[3].y }, 0.0)
+        facet(mut t, q[1], e, q[3])
+    }
+    for i in 0..t.normals.len() { if t.normals[i].z < 0.0 { t.normals[i] = v(0.0, 0.0, 1.0) } }
+    t
+}
+fn speaker(d: u32) -> Model {
+    let m = tier("speaker", d)
+    let hide = of(K_LEATHER, ink(24, 23, 28, 0.62))
+    m.bx(v(0.0, 1.075, -0.065), v(0.90, 2.03, 0.60), 0.0, hide)
+    m.casing_frame(0.900, 2.030, [0.0, 0.0, 0.0, 0.105], at(0.0, 1.075, 0.235), hide)
+    m.add_at(holed(0.86, 0.700, 0.300, segs(d, 36)), at(0.0, 0.455, 0.342), lacquer())
+    m.add_at(holed(0.86, 0.610, 0.250, segs(d, 36)), at(0.0, 1.110, 0.342), lacquer())
+    m.bx(v(0.0, 1.750, 0.339), v(0.86, 0.670, 0.006), 0.0, lacquer())
+    // Baffle edge: a stepped brass frame.
+    m.casing_frame(0.900, 2.030, [0.0, 0.0, 0.0, 0.020, 0.006, 0.026, 0.016, 0.026, 0.016, 0.014, 0.028, 0.014, 0.034, 0.002], at(0.0, 1.075, 0.340), brass())
+    m.driver(0.300, 0.0, 0.455, 0.344, d)
+    m.driver(0.250, 0.0, 1.110, 0.344, d)
+    // Horn: a rectangular flare with two vanes.
+    let h: Vec<Vec<bloodshot.V3>> = []
+    for j in 0..few(d, 7, 5, 3) {
+        let t = fl(j) / fl(few(d, 6, 4, 2))
+        let w = 0.055 + 0.275 * t * t
+        let g = 0.030 + 0.105 * t
+        h.push([v(0.0 - w, 1.690 - g, 0.344 + 0.060 * t), v(w, 1.690 - g, 0.344 + 0.060 * t), v(w, 1.690 + g, 0.344 + 0.060 * t), v(0.0 - w, 1.690 + g, 0.344 + 0.060 * t)])
+    }
+    for j in 1..h.len() { let t = bloodshot.Mesh3D {}; for i in 0..4 { let k = (i + 1) % 4; facet(mut t, h[j - 1][k], h[j - 1][i], h[j][i]); facet(mut t, h[j - 1][k], h[j][i], h[j][k]) }; m.add(t, ink(30, 29, 34, 0.40)) }
+    m.bx(v(0.0, 1.690, 0.344), v(0.11, 0.06, 0.003), 0.0, ink(8, 8, 10, 0.8))
+    m.casing_frame(0.710, 0.320, [0.0, 0.0, 0.0, 0.058, 0.006, 0.066, 0.016, 0.066, 0.026, 0.060], at(0.0, 1.690, 0.342), gilt())
+    if d < 2 {
+        for s in 0..2 { let x: f32 = if s == 0 { -0.11 } else { 0.11 }; m.bx(v(x, 1.690, 0.374), v(0.008, 0.235, 0.056), 0.0, gilt()) }
+        // Brass fins over the woofer, port slots, badge.
+        for i in 0..5 { let x = (fl(i) - 2.0) * 0.100; let r = (0.330f32 * 0.330 - x * x).sqrt(); m.bx(v(x, 0.455, 0.378), v(0.010, r * 2.0, 0.012), 0.0, gilt()) }
+        for i in 0..2 { m.bx(v(0.0, 0.440 + (fl(i) - 0.5) * 0.300, 0.374), v(0.560, 0.008, 0.008), 0.0, bronze()) }
+        for i in 0..7 { m.bx(v((fl(i) - 3.0) * 0.090, 1.450, 0.346), v(0.062, 0.018, 0.012), 0.0, rubber()) }
+        m.plate([-0.070, -0.016, 0.070, -0.016, 0.052, 0.018, 0.0, 0.032, -0.052, 0.018], 0.010, 0.005, at(0.0, 1.950, 0.342), gilt())
+        // Corners, handles, feet, back plate.
+        for x in [-0.452f32, 0.452] { for z in [-0.362f32, 0.342] { for y in [0.075f32, 2.075] { m.bx(v(x * 0.965, y, z * 0.965), v(0.052, 0.052, 0.052), 0.008, steel()) } } }
+        for s in 0..2 {
+            let o = at(if s == 0 { -0.450 } else { 0.450 }, 1.34, -0.02).yaw(if s == 0 { 0.0 - std.f32.HALF_PI } else { std.f32.HALF_PI })
+            m.casing_frame(0.260, 0.130, [0.0, 0.0, 0.0, 0.008, 0.010, 0.012, 0.020, 0.004], o, steel())
+            m.bx_at(v(0.216, 0.086, 0.002), 0.0, o.compose(at(0.0, 0.0, 0.002)), rubber())
+            m.add_at(hose([v(-0.090, 0.0, 0.004), v(-0.084, 0.0, 0.030), v(0.084, 0.0, 0.030), v(0.090, 0.0, 0.004)], 0.011, 0.011, 6, false), o, steel())
+        }
+        m.bx(v(0.0, 0.62, -0.364), v(0.42, 0.26, 0.010), 0.003, steel())
+        for i in 0..4 { m.lathe([pr(0.026, 0.0), pr(0.026, 0.010), pr(0.016, 0.014), pr(0.012, 0.004), pr(0.0, 0.004)], 10, at((fl(i) - 1.5) * 0.090, 0.62, -0.369).pitch(0.0 - std.f32.HALF_PI), gunmetal()) }
+        m.hose(curve([v(-0.045, 0.62, -0.375), v(-0.050, 0.55, -0.440), v(-0.090, 0.20, -0.430), v(-0.200, 0.018, -0.420), v(-0.420, 0.014, -0.480)], few(d, 5, 3, 1)).view_of(), 0.011, 6, rubber())
+    }
+    for x in [-0.36f32, 0.36] { for z in [-0.28f32, 0.26] { m.lathe([pr(0.0, 0.0), pr(0.040, 0.0), pr(0.044, 0.020), pr(0.036, 0.062)], seg(d, 10), at(x, 0.0, z), rubber()) } }
+    m
+}
+/// A deck: platter, record, arm. The front edge faces +Z of `o`.
+fn Model.deck(mut m: Model, o: bloodshot.Transform3D, label: Paint, d: u32) {
+    let n = seg(d, 44)
+    m.bx_at(v(0.560, 0.060, 0.430), if d == 2 { 0.0 } else { 0.008 }, o.compose(at(0.0, 0.040, 0.0)), alloy(120, 122, 130, 0.42))
+    m.bx_at(v(0.572, 0.012, 0.442), 0.0, o.compose(at(0.0, 0.026, 0.0)), rubber())
+    let c = o.compose(at(-0.075, 0.070, 0.0))
+    m.lathe([pr(0.196, 0.0), pr(0.198, 0.010), pr(0.196, 0.020), pr(0.188, 0.022), pr(0.0, 0.022)], n, c, steel())
+    // Record: grooves catch the light in rings.
+    let wax = Paint { metal: 0.0, ..ink(12, 11, 14, 0.16) }
+    if d == 0 { m.lathe([pr(0.184, 0.0225), pr(0.184, 0.0255), pr(0.176, 0.0262), pr(0.160, 0.0252), pr(0.158, 0.0262), pr(0.132, 0.0250), pr(0.130, 0.0262), pr(0.104, 0.0250), pr(0.102, 0.0262), pr(0.072, 0.0252), pr(0.064, 0.0258)], n, c, wax) }
+    else { m.lathe([pr(0.184, 0.0225), pr(0.184, 0.0255), pr(0.120, 0.0262), pr(0.064, 0.0252)], n, c, wax) }
+    m.lathe([pr(0.065, 0.0256), pr(0.063, 0.0268), pr(0.0, 0.0268)], seg(d, 24), c, label)
+    if d == 2 { return }
+    m.lathe([pr(0.004, 0.026), pr(0.004, 0.036), pr(0.0, 0.039)], 8, c, chrome())
+    if d == 0 { for i in 0..30 { let a = fl(i) * std.f32.TAU / 30.0; m.bx_at(v(0.010, 0.006, 0.003), 0.0, c.compose(at(a.sin() * 0.1975, 0.010, a.cos() * 0.1975).yaw(a)), ink(16, 16, 18, 0.5)) } }
+    // Tonearm: gimbal, bent tube, shell, counterweight.
+    let g = o.compose(at(0.205, 0.070, -0.130))
+    m.lathe([pr(0.048, 0.0), pr(0.048, 0.008), pr(0.040, 0.012), pr(0.030, 0.012), pr(0.028, 0.034), pr(0.020, 0.040), pr(0.0, 0.042)], seg(d, 18), g, chrome())
+    let arm = [v(0.0, 0.056, -0.075), v(0.0, 0.056, 0.0), v(-0.012, 0.054, 0.090), v(-0.050, 0.050, 0.165), v(-0.098, 0.042, 0.205)]
+    m.add_at(hose(curve(arm, few(d, 5, 3, 1)).view_of(), 0.0052, 0.0046, segs(d, 8), false), g, chrome())
+    m.bx_at(v(0.020, 0.012, 0.042), 0.003, g.compose(at(-0.110, 0.038, 0.214).yaw(-0.85)), rubber())
+    m.add_at(hose([v(0.0, 0.056, -0.050), v(0.0, 0.056, -0.088)], 0.019, 0.019, segs(d, 12), false), g, steel())
+    // Pitch slider, start button, target light.
+    m.bx_at(v(0.034, 0.003, 0.150), 0.0, o.compose(at(0.232, 0.0710, 0.105)), ink(20, 20, 22, 0.4))
+    m.bx_at(v(0.026, 0.012, 0.012), 0.002, o.compose(at(0.232, 0.076, 0.090)), chrome())
+    m.bx_at(v(0.034, 0.008, 0.026), 0.002, o.compose(at(-0.252, 0.073, 0.186)), chrome())
+    m.lathe([pr(0.009, 0.0), pr(0.009, 0.026), pr(0.0, 0.028)], 8, o.compose(at(-0.252, 0.070, 0.120)), chrome())
+    m.stud(0.006, 0.003, 6, o.compose(at(-0.244, 0.090, 0.115)), Paint { emit: 0.8, ..ink(255, 60, 40, 0.3) })
+    for x in [-0.23f32, 0.23] { for z in [-0.16f32, 0.16] { m.lathe([pr(0.026, 0.0), pr(0.028, 0.014), pr(0.022, 0.020)], 9, o.compose(at(x, 0.0, z)), rubber()) } }
+}
+fn dj(d: u32) -> Model {
+    let m = tier("dj", d)
+    let r0: f32 = if d == 2 { 0.0 } else { 0.010 }
+    let hot = Paint { emit: 0.62, ..glow(255, 40, 90) }
+    m.bx(v(0.0, 0.050, 0.0), v(2.76, 0.100, 0.84), r0, lacquer())
+    m.bx(v(0.0, 0.108, 0.0), v(2.72, 0.018, 0.81), 0.0, brass())
+    m.bx(v(0.0, 0.575, -0.010), v(2.66, 0.920, 0.74), 0.0, ebony())
+    // Front: a sunrise of brass on black, neon running behind it.
+    m.bx(v(0.0, 0.560, 0.366), v(1.76, 0.860, 0.012), 0.0, lacquer())
+    let o = at(0.0, 0.150, 0.374)
+    let k: u64 = if d == 0 { 19 } else { 13 }
+    for i in 0..k {
+        let a = (fl(i) / fl(k - 1) - 0.5) * 3.02
+        let long = i % 2 == 0
+        let far = fmin(0.835 / fmax(a.cos(), 0.001), 0.855 / fmax(a.sin().abs(), 0.001))
+        m.ray(a, 0.190, fmin(far, if long { 1.10 } else { 0.70 }) - 0.012, 0.0075, if long { 0.024 } else { 0.015 }, 0.022, o, if long { gilt() } else { bronze() })
+    }
+    m.plate([-0.170, 0.0, 0.170, 0.0, 0.160, 0.062, 0.120, 0.122, 0.064, 0.158, 0.0, 0.170, -0.064, 0.158, -0.120, 0.122, -0.160, 0.062], 0.050, 0.016, o, gilt())
+    if d < 2 { m.plate([-0.110, 0.0, 0.110, 0.0, 0.102, 0.046, 0.074, 0.084, 0.0, 0.110, -0.074, 0.084, -0.102, 0.046], 0.066, 0.012, o, ebony()) }
+    for q in 0..3 {
+        let r = 0.330 + fl(q) * 0.165
+        let p: Vec<bloodshot.V3> = []
+        let n = few(d, 26, 16, 6)
+        for i in 0..n + 1 { let a = (fl(i) / fl(n) - 0.5) * 3.02; p.push(v(a.sin() * r, 0.150 + a.cos() * r, 0.412)) }
+        m.hose(p.view_of(), 0.0085, segs(d, 8), hot)
+    }
+    // Skyscraper piers either side.
+    for s in 0..2 { let sx: f32 = if s == 0 { -1.0 } else { 1.0 }
+        for i in 0..5 { let x = 0.930 + fl(i) * 0.088; let h = 0.870 - fl(i) * 0.110; m.bx(v(x * sx, 0.120 + h * 0.5, 0.386 - fl(i) * 0.006), v(0.078, h, 0.060), if d == 0 { 0.006 } else { 0.0 }, if i % 2 == 0 { burl() } else { lacquer() }); m.bx(v(x * sx, 0.120 + h + 0.008, 0.386 - fl(i) * 0.006), v(0.084, 0.018, 0.068), 0.0, gilt()); if d < 2 { m.bx(v(x * sx, 0.120 + h * 0.5, 0.418 - fl(i) * 0.006), v(0.012, h * 0.90, 0.008), 0.0, gilt()) } }
+        // Ends: three brass speed lines.
+        for i in 0..3 { m.bx(v(1.334 * sx, 0.40 + fl(i) * 0.110, 0.0), v(0.014, 0.020, 0.70), 0.0, brass()) }
+    }
+    // Top: black stone in a rolled brass edge.
+    m.bx(v(0.0, 1.056, 0.0), v(2.80, 0.040, 0.90), if d == 2 { 0.0 } else { 0.014 }, brass())
+    m.bx(v(0.0, 1.072, 0.0), v(2.76, 0.026, 0.86), if d == 2 { 0.0 } else { 0.004 }, nero())
+    let top: f32 = 1.085
+    m.deck(at(-0.700, top, 0.0).yaw(std.f32.PI), ink(206, 52, 40, 0.5), d)
+    m.deck(at(0.700, top, 0.0).yaw(std.f32.PI), ink(226, 178, 84, 0.5), d)
+    // Mixer, tipped toward whoever is playing.
+    let mx = at(0.0, top + 0.050, 0.0).yaw(std.f32.PI).pitch(0.10)
+    m.bx_at(v(0.440, 0.084, 0.440), r0 * 0.8, mx, ink(26, 26, 31, 0.36))
+    m.bx_at(v(0.452, 0.020, 0.452), 0.0, mx.compose(at(0.0, -0.034, 0.0)), brass())
+    if d < 2 {
+        let f = mx.compose(at(0.0, 0.042, 0.0))
+        m.bx_at(v(0.420, 0.004, 0.420), 0.0, f, alloy(58, 60, 68, 0.40))
+        for c in 0..4 {
+            let x = (fl(c) - 1.5) * 0.088
+            for r in 0..4 { let k = f.compose(at(x, 0.002, -0.170 + fl(r) * 0.046).yaw(dice(c, r) * 4.0)); m.lathe([pr(0.0135, 0.0), pr(0.0125, 0.012), pr(0.0095, 0.015), pr(0.0, 0.015)], seg(d, 10), k, if r == 0 { chrome() } else { rubber() }); if d == 0 { m.bx_at(v(0.0025, 0.002, 0.011), 0.0, k.compose(at(0.0, 0.0155, 0.004)), ink(240, 236, 226, 0.5)) } }
+            m.bx_at(v(0.006, 0.002, 0.105), 0.0, f.compose(at(x, 0.003, 0.075)), ink(6, 6, 8, 0.6))
+            m.bx_at(v(0.026, 0.014, 0.014), 0.003, f.compose(at(x, 0.010, 0.040 + 0.070 * dice(c, 9))), ink(224, 220, 212, 0.36))
+            let lit = 4 + (dice(c, 12) * 4.0).to_u64()
+            for j in 0..few(d, 9, 5, 0) { let on = j * (if d == 0 { 1 } else { 2 }) < lit; let q = if j >= few(d, 7, 4, 0) { ink(255, 50, 30, 0.4) } else if j >= few(d, 5, 3, 0) { ink(255, 180, 50, 0.4) } else { ink(70, 255, 120, 0.4) }; m.bx_at(v(0.010, 0.003, if d == 0 { 0.0065 } else { 0.013 }), 0.0, f.compose(at(x + 0.026, 0.003, 0.118 - fl(j) * (if d == 0 { 0.0105 } else { 0.019 }))), Paint { emit: if on { 0.55 } else { 0.02 }, ..q }) }
+        }
+        m.bx_at(v(0.150, 0.002, 0.006), 0.0, f.compose(at(0.0, 0.003, 0.165)), ink(6, 6, 8, 0.6))
+        m.bx_at(v(0.016, 0.018, 0.030), 0.003, f.compose(at(0.024, 0.011, 0.165)), ink(224, 220, 212, 0.36))
+        // Headphones dropped on the end, coiled lead hanging back over the mixer.
+        let hp = at(-1.180, top + 0.040, 0.090).yaw(0.5)
+        for s in 0..2 { let sx: f32 = if s == 0 { -1.0 } else { 1.0 }; let e = hp.compose(at(0.080 * sx, 0.004, 0.060)).compose(bloodshot.transform_axis_angle(v(0.0, 0.0, 1.0), -1.25 * sx)); m.lathe([pr(0.0, 0.030), pr(0.026, 0.028), pr(0.036, 0.020), pr(0.042, 0.004), pr(0.042, -0.006), pr(0.046, -0.010), pr(0.046, -0.026), pr(0.034, -0.032), pr(0.022, -0.026), pr(0.0, -0.024)], seg(d, 18), e, ink(30, 28, 32, 0.40)); m.ring(0.0425, 0.003, segs(d, 18), 4, e, gilt()) }
+        let band: Vec<bloodshot.V3> = []
+        for i in 0..13 { let a = (fl(i) / 12.0 - 0.5) * 3.5; band.push(v(a.sin() * 0.092, 0.022, 0.030 - a.cos() * 0.110)) }
+        for h in 0..3 { m.add_at(moved(hose(band.view_of(), 0.0070, 0.0070, segs(d, 7), false), at(0.0, fl(h) * 0.009 - 0.009, 0.0)), hp, if h == 1 { gilt() } else { rubber() }) }
+        if d == 0 { let coil: Vec<bloodshot.V3> = []; for i in 0..150 { let t = fl(i) / 149.0; let c = v(-1.10 + 0.86 * t, top + 0.012 + 0.020 * (t * 3.14).sin(), -0.10 - 0.180 * (t * 3.14).sin()); let a = fl(i) * 1.05; coil.push(c.add(v(0.0, a.cos() * 0.010, a.sin() * 0.010))) }; m.hose(coil.view_of(), 0.0032, 5, rubber()) }
+        // Crate of records.
+        let cr = at(1.190, top, -0.010)
+        for s in 0..2 { let sz: f32 = if s == 0 { -0.172 } else { 0.172 }; m.bx_at(v(0.330, 0.200, 0.014), 0.003, cr.compose(at(0.0, 0.104, sz)), walnut()); m.bx_at(v(0.014, 0.200, 0.340), 0.003, cr.compose(at(sz * 0.92, 0.104, 0.0)), walnut()); m.bx_at(v(0.090, 0.026, 0.004), 0.0, cr.compose(at(0.0, 0.160, sz * 1.043)), rubber()) }
+        for i in 0..few(d, 22, 11, 0) { let u = fl(i) / fl(few(d, 21, 10, 1)); let hue = i % 6; let c = if hue == 0 { ink(180, 36, 44, 0.6) } else if hue == 1 { ink(222, 196, 150, 0.6) } else if hue == 2 { ink(28, 60, 96, 0.6) } else if hue == 3 { ink(30, 26, 34, 0.5) } else if hue == 4 { ink(206, 128, 44, 0.6) } else { ink(38, 96, 84, 0.6) }; m.bx_at(v(0.290, 0.290 - 0.012 * dice(i, 3), if d == 0 { 0.0055 } else { 0.012 }), 0.0, cr.compose(at((dice(i, 2) - 0.5) * 0.010, 0.166, u * 0.290 - 0.145).pitch(-0.14 + 0.05 * dice(i, 5))), c) }
+        // Leads off the back.
+        for i in 0..3 { let x = -0.40 + fl(i) * 0.42; m.hose(curve([v(x, top + 0.03, 0.0 - 0.22), v(x + 0.02, top + 0.02, -0.44), v(x + 0.08, 0.70, -0.500), v(x + 0.02, 0.24, -0.470), v(x + 0.16, 0.016, -0.500), v(x + 0.46, 0.014, -0.560)], few(d, 5, 3, 1)).view_of(), 0.0085, segs(d, 6), rubber()) }
+        m.glassware(1, 0.36, top, 0.30, whisky(), seg(d, 14))
+        m.coaster(0.36, top, 0.30, seg(d, 14), ink(120, 20, 34, 0.6))
+    }
+    m
+}
+
+// ── rigging ─────────────────────────────────────────────────────────────────────────────────────────
+
+/// Moving head. Hangs from the origin, nose down and forward.
+fn moving_head(d: u32) -> Model {
+    let m = tier("lamp", d)
+    let shell = ink(30, 30, 35, 0.42)
+    let r0: f32 = if d == 2 { 0.0 } else { 0.014 }
+    m.bx(v(0.0, 0.0, 0.0), v(0.300, 0.090, 0.260), r0, shell)
+    m.lathe([pr(0.0, -0.075), pr(0.080, -0.075), pr(0.096, -0.060), pr(0.096, -0.044)], seg(d, 18), id(), gunmetal())
+    for s in 0..2 { let sx: f32 = if s == 0 { -1.0 } else { 1.0 }
+        m.bx_at(v(0.034, 0.300, 0.110), r0 * 0.7, at(0.158 * sx, -0.205, 0.0), shell)
+        m.lathe([pr(0.0, 0.026), pr(0.034, 0.022), pr(0.044, 0.008), pr(0.044, -0.010)], seg(d, 14), rolled(at(0.172 * sx, -0.290, 0.0), 0.0 - std.f32.HALF_PI * sx), gunmetal())
+        if d < 2 { m.bx(v(0.158 * sx, -0.205, 0.0), v(0.038, 0.190, 0.070), 0.004, gunmetal()); m.hose([v(0.060 * sx, 0.040, 0.0), v(0.060 * sx, 0.086, -0.016), v(0.060 * sx, 0.112, -0.040), v(0.060 * sx, 0.098, -0.064)], 0.010, 6, steel()) }
+    }
+    m.bx(v(0.0, -0.090, 0.0), v(0.340, 0.036, 0.110), r0 * 0.7, shell)
+    // Head: fins, body, snout, lens. +Y of `h` is the way it looks.
+    let h = at(0.0, -0.290, 0.0).pitch(2.55)
+    m.lathe([pr(0.0, -0.170), pr(0.080, -0.168), pr(0.100, -0.150), pr(0.112, -0.120), pr(0.112, 0.040), pr(0.122, 0.052), pr(0.122, 0.150), pr(0.128, 0.156), pr(0.128, 0.186), pr(0.120, 0.192), pr(0.108, 0.190), pr(0.104, 0.170)], seg(d, 24), h, shell)
+    if d < 2 { for i in 0..few(d, 6, 4, 0) { let y = -0.130 + fl(i) * (if d == 0 { 0.026 } else { 0.040 }); m.lathe([pr(0.110, y), pr(0.127, y + 0.002), pr(0.127, y + 0.008), pr(0.110, y + 0.010)], seg(d, 24), h, gunmetal()) } }
+    m.lathe([pr(0.106, 0.172), pr(0.080, 0.184), pr(0.040, 0.192), pr(0.0, 0.194)], seg(d, 24), h, glow(255, 255, 255))
+    if d < 2 { for i in 0..2 { m.ring(0.082 - fl(i) * 0.034, 0.0030, segs(d, 20), 4, h.compose(at(0.0, 0.185 + fl(i) * 0.006, 0.0)), Paint { emit: 0.35, ..glow(255, 255, 255) }) } }
+    if d == 0 {
+        m.bx(v(0.0, 0.004, 0.131), v(0.090, 0.034, 0.004), 0.0, Paint { emit: 0.35, ..ink(80, 200, 255, 0.3) })
+        for i in 0..4 { m.stud(0.007, 0.004, 6, facing(0.070 + fl(i) * 0.018, 0.004, 0.130), rubber()) }
+        m.hose(curve([v(-0.10, 0.02, -0.130), v(-0.13, 0.03, -0.200), v(-0.24, 0.10, -0.190), v(-0.40, 0.10, -0.130)], 4).view_of(), 0.008, 6, rubber())
+    }
+    m
+}
+fn truss(d: u32) -> Model {
+    let m = tier("truss", d)
+    let p = alloy(150, 154, 164, 0.40)
+    let c: [f32; 2] = [-0.130, 0.130]
+    let k = segs(d, 9)
+    for a in c { for b in c {
+        m.tube(v(-1.0, a, b), v(1.0, a, b), 0.022, 0.022, k, p)
+        if d < 2 { for s in 0..2 { let x: f32 = if s == 0 { -0.955 } else { 0.955 }; m.tube(v(x - 0.045, a, b), v(x + 0.045, a, b), 0.030, 0.030, k, steel()) } }
+    } }
+    let n: u64 = 5
+    for i in 0..n {
+        let x = fl(i) * 0.36 - 0.90
+        let u: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        for s in c { m.tube(v(x, 0.13 * u, s), v(x + 0.36, -0.13 * u, s), 0.010, 0.010, segs(d, 6), p); m.tube(v(x, s, 0.13 * u), v(x + 0.36, s, -0.13 * u), 0.010, 0.010, segs(d, 6), p) }
+    }
+    if d < 2 {
+        for s in 0..2 { let x: f32 = if s == 0 { -0.90 } else { 0.90 }; for a in c { m.tube(v(x, a, -0.13), v(x, a, 0.13), 0.010, 0.010, 6, p); m.tube(v(x, -0.13, a), v(x, 0.13, a), 0.010, 0.010, 6, p) } }
+        // Cable loom tied along the top.
+        for j in 0..3 { let l: Vec<bloodshot.V3> = []; for i in 0..few(d, 17, 9, 2) { let t = fl(i) / fl(few(d, 16, 8, 1)); l.push(v(t * 2.0 - 1.0, 0.166 + 0.010 * (t * 25.12 + fl(j)).sin() + 0.008 * fl(j), -0.105 + 0.018 * fl(j) + 0.010 * (t * 18.85 + fl(j) * 2.0).sin())) }; m.hose(l.view_of(), 0.0085, segs(d, 6), rubber()) }
+        for i in 0..4 { m.bx(v(fl(i) * 0.5 - 0.75, 0.158, -0.095), v(0.022, 0.070, 0.078), 0.004, ink(150, 26, 34, 0.7)) }
+    }
+    m
+}
+fn mirrorball(d: u32) -> Model {
+    let m = tier("mirrorball", d)
+    let r: f32 = 0.620
+    let glass = of(K_MIRROR, alloy(226, 230, 240, 0.06))
+    m.add(bloodshot.Mesh3D.icosphere(r - 0.012, if d == 2 { 2 } else { 3 }), ink(16, 15, 19, 0.6))
+    let rows = few(d, 40, 34, 14)
+    let lay = bloodshot.Mesh3D {}
+    for j in 0..rows {
+        let phi = (fl(j) + 0.5) / fl(rows) * std.f32.PI - std.f32.HALF_PI
+        let h = std.f32.PI * r / fl(rows)
+        let n = fmaxu((std.f32.TAU * r * phi.cos() / h + 0.5).to_u64(), 3)
+        let w = std.f32.TAU * r * phi.cos() / fl(n)
+        for i in 0..n {
+            let id = j * 131 + i
+            if d < 2 && dice(id, 3) > 0.994 { continue }
+            let a = (fl(i) + 0.5 * fl(j % 2)) * std.f32.TAU / fl(n)
+            let nn = v(a.sin() * phi.cos(), phi.sin(), a.cos() * phi.cos())
+            let t = v(a.cos(), 0.0, 0.0 - a.sin())
+            let u = nn.cross(t)
+            let q = nn.add(t.mul((dice(id, 1) - 0.5) * 0.050)).add(u.mul((dice(id, 2) - 0.5) * 0.050)).unit()
+            let t2 = u.cross(q).unit()
+            let u2 = q.cross(t2)
+            let c = nn.mul(r)
+            let gx = t2.mul(w * 0.468)
+            let gy = u2.mul(h * 0.468)
+            let f: [bloodshot.V3; 4] = [c.sub(gx).sub(gy), c.add(gx).sub(gy), c.add(gx).add(gy), c.sub(gx).add(gy)]
+            face4(mut lay, f, [q, q, q, q])
+        }
+    }
+    m.add(lay, glass)
+    // Crown, swivel, chain and motor.
+    m.lathe([pr(0.150, 0.600), pr(0.146, 0.622), pr(0.110, 0.640), pr(0.060, 0.650), pr(0.034, 0.664), pr(0.030, 0.700), pr(0.018, 0.712), pr(0.0, 0.716)], seg(d, 24), id(), brass())
+    m.tube(v(0.0, 0.70, 0.0), v(0.0, 2.02, 0.0), 0.011, 0.011, segs(d, 8), steel())
+    m.lathe([pr(0.0, 1.930), pr(0.030, 1.930), pr(0.034, 1.950), pr(0.090, 1.960), pr(0.096, 1.972), pr(0.096, 2.120), pr(0.088, 2.132), pr(0.140, 2.140), pr(0.150, 2.150), pr(0.150, 2.200), pr(0.0, 2.200)], seg(d, 22), id(), gunmetal())
+    if d < 2 { for i in 0..3 { m.lathe([pr(0.094, 1.990 + fl(i) * 0.040), pr(0.102, 1.994 + fl(i) * 0.040), pr(0.102, 2.004 + fl(i) * 0.040), pr(0.094, 2.008 + fl(i) * 0.040)], seg(d, 22), id(), steel()) }; m.ring(0.024, 0.006, 14, 6, facing(0.0, 0.730, 0.0), brass()) }
+    m
+}
+/// Lead crystal in candlelight: each face is clear, gold or a hard white flash, by where it points.
+fn Model.gem(mut m: Model, t: bloodshot.Mesh3D, gold: f32) {
+    m.add_with(t) { _, n =>
+        let h = (n.x * 41.7 + n.y * 73.1 + n.z * 19.3).sin() * 91.7
+        let k = h - h.floor()
+        let hot = k * k * k * k
+        Paint { r: mixf(0.62, 1.0, hot), g: mixf(mixf(0.64, 0.46, gold), 0.88, hot), b: mixf(mixf(0.72, 0.22, gold), 0.70, hot), rough: 0.10, metal: 1.0, emit: 0.006 + 0.018 * gold + 0.150 * hot, kind: K_MIRROR }
+    }
+}
+/// Three tiers of cut glass on brass, twelve candles, beads swagged from the crown.
+fn chandelier(d: u32) -> Model {
+    let m = tier("chandelier", d)
+    let n = seg(d, 56)
+    let sides = few(d, 6, 4, 4)
+    for t in 0..3 {
+        let r = 1.060 - fl(t) * 0.330
+        let y = fl(t) * 0.340
+        // Stepped band.
+        m.lathe([pr(r - 0.022, y - 0.040), pr(r + 0.014, y - 0.040), pr(r + 0.020, y - 0.034), pr(r + 0.020, y - 0.018), pr(r + 0.034, y - 0.012), pr(r + 0.038, y + 0.004), pr(r + 0.034, y + 0.018), pr(r + 0.016, y + 0.024), pr(r + 0.012, y + 0.046), pr(r - 0.012, y + 0.050), pr(r - 0.022, y + 0.040), pr(r - 0.022, y - 0.040)], n, id(), brass())
+        if d == 0 { let k = 48 - t * 14; for i in 0..k { let a = fl(i) * std.f32.TAU / fl(k); m.stud(0.0085, 0.007, 6, id().yaw(a).compose(facing(0.0, y + 0.003, r + 0.036)), gilt()) } }
+        // Curtain of prisms, long and short.
+        let c = few(d, 52, 34, 16) - t * few(d, 14, 9, 4)
+        for i in 0..c {
+            let a = fl(i) * std.f32.TAU / fl(c)
+            let l = 0.250 - fl(t) * 0.030 + (if i % 2 == 0 { 0.055 } else { 0.0 }) + 0.022 * (a * 6.0).cos()
+            let g = crystal([0.0, 0.0 - l, 0.0135, 0.030 - l, 0.0185, 0.075 - l, 0.0125, -0.052, 0.0165, -0.040, 0.0, -0.020], sides)
+            m.gem(moved(g, at(a.sin() * r, y - 0.038, a.cos() * r).yaw(a + dice(i, t) * 0.5)), if i % 2 == 0 { 0.0 } else { 1.0 })
+            if d == 0 { m.gem(moved(crystal([0.0, -0.013, 0.011, 0.0, 0.0, 0.013], 4), at(a.sin() * (r + 0.030), y - 0.052, a.cos() * (r + 0.030))), 1.0) }
+        }
+        // Floor of the tier: rays of brass under a ring of small lustres.
+        for i in 0..few(d, 8, 8, 4) { let a = fl(i) * std.f32.TAU / fl(few(d, 8, 8, 4)) + 0.2; m.tube(v(a.sin() * r, y, a.cos() * r), v(a.sin() * 0.060, y + 0.060, a.cos() * 0.060), 0.0085, 0.0085, segs(d, 6), brass()) }
+    }
+    // Arms and candles.
+    let arms = few(d, 12, 12, 6)
+    for i in 0..arms {
+        let a = (fl(i) + 0.5) * std.f32.TAU / fl(arms)
+        let o = id().yaw(a)
+        let s = [v(0.0, 0.020, 1.060), v(0.0, -0.034, 1.110), v(0.0, -0.020, 1.180), v(0.0, 0.050, 1.196), v(0.0, 0.090, 1.180)]
+        m.add_at(hose(curve(s, few(d, 4, 2, 1)).view_of(), 0.012, 0.008, segs(d, 7), false), o, brass())
+        let c = o.compose(at(0.0, 0.090, 1.180))
+        m.lathe([pr(0.0, -0.008), pr(0.014, -0.004), pr(0.020, 0.006), pr(0.056, 0.018), pr(0.062, 0.026), pr(0.054, 0.024), pr(0.018, 0.016)], seg(d, 14), c, brass())
+        m.lathe([pr(0.017, 0.012), pr(0.017, 0.034), pr(0.013, 0.036), pr(0.0125, 0.130), pr(0.009, 0.134), pr(0.0, 0.133)], seg(d, 10), c, ember(of(K_WAX, ink(244, 226, 196, 0.5)), 0.04))
+        m.lathe([pr(0.0, 0.132), pr(0.0085, 0.144), pr(0.0105, 0.156), pr(0.0070, 0.176), pr(0.0, 0.204)], seg(d, 8), c, Paint { emit: 0.85, ..ink(255, 186, 92, 0.5) })
+        if d == 0 { for j in 0..6 { let b = fl(j) * 1.047; m.gem(moved(crystal([0.0, -0.056, 0.0085, -0.034, 0.0, 0.0], 4), c.compose(at(b.sin() * 0.055, 0.020, b.cos() * 0.055))), 0.1) } }
+        // Beads from the crown to the outer ring.
+        if d < 2 { let e = few(d, 17, 10, 0); for j in 1..e { let t = fl(j) / fl(e); let p = v(0.0, mixf(1.240, 0.050, t) - 0.420 * (t * (1.0 - t)) * 1.6, mixf(0.110, 1.060, t)); let big = j == e / 2; m.gem(moved(crystal([0.0, -0.013, 0.011, 0.0, 0.0, 0.013], 4), id().yaw(fl(i) * std.f32.TAU / fl(arms)).compose(at(p.x, p.y, p.z)).scaled(if big { 1.9 } else { 1.0 }, if big { 1.9 } else { 1.0 }, if big { 1.9 } else { 1.0 })), if j % 3 == 0 { 1.0 } else { 0.2 }) } }
+    }
+    // Stem: turned brass and glass bowls, a big drop at the foot.
+    m.lathe([pr(0.0, -0.110), pr(0.030, -0.100), pr(0.052, -0.070), pr(0.060, -0.030), pr(0.040, 0.000), pr(0.030, 0.050), pr(0.060, 0.070), pr(0.070, 0.090), pr(0.034, 0.120), pr(0.026, 0.260), pr(0.044, 0.330), pr(0.074, 0.380), pr(0.066, 0.410), pr(0.030, 0.430), pr(0.024, 0.600), pr(0.050, 0.680), pr(0.056, 0.720), pr(0.026, 0.750), pr(0.022, 1.140), pr(0.060, 1.180), pr(0.110, 1.200), pr(0.126, 1.230), pr(0.110, 1.262), pr(0.060, 1.280), pr(0.044, 1.330), pr(0.060, 1.360), pr(0.040, 1.400), pr(0.016, 1.430)], seg(d, 22), id(), brass())
+    m.gem(moved(crystal([0.0, -0.420, 0.046, -0.330, 0.060, -0.250, 0.030, -0.140, 0.0, -0.100], few(d, 10, 8, 5)), id()), 1.0)
+    if d < 2 { for t in 0..2 { let y: f32 = if t == 0 { 0.200 } else { 0.560 }; for i in 0..12 { let a = fl(i) * 0.5236; m.gem(moved(crystal([0.0, -0.170, 0.012, -0.140, 0.015, -0.090, 0.0, 0.0], few(d, 6, 4, 3)), at(a.sin() * 0.070, y + 0.180, a.cos() * 0.070)), if i % 2 == 0 { 0.0 } else { 1.0 }) } } }
+    // Chain and rose.
+    if d == 0 { for i in 0..22 { m.add_at(bloodshot.mesh_torus(0.020, 0.0055, 10, 5), at(0.0, 1.455 + fl(i) * 0.048, 0.0).yaw(if i % 2 == 0 { 0.0 } else { std.f32.HALF_PI }).pitch(std.f32.HALF_PI).scaled(1.0, 1.0, 1.5), brass()) } }
+    else { m.tube(v(0.0, 1.42, 0.0), v(0.0, 2.52, 0.0), 0.014, 0.014, 5, brass()) }
+    m.lathe([pr(0.018, 2.480), pr(0.060, 2.500), pr(0.100, 2.530), pr(0.150, 2.560), pr(0.160, 2.600), pr(0.0, 2.600)], seg(d, 22), id(), brass())
+    m
+}
+
+// ── greenery ────────────────────────────────────────────────────────────────────────────────────────
+
+/// One leaflet: a folded blade from `a` along `dir`, bending down at the tip.
+fn blade(mut t: bloodshot.Mesh3D, a: bloodshot.V3, dir: bloodshot.V3, up: bloodshot.V3, l: f32, w: f32, sag: f32) {
+    let s = dir.cross(up).unit().mul(w)
+    let c = a.add(dir.mul(l * 0.42)).sub(up.mul(w * 0.35))
+    let m0 = c.add(up.mul(w * 0.55))
+    let e = a.add(dir.mul(l)).add(v(0.0, 0.0 - sag, 0.0))
+    facet(mut t, a, m0.add(s), c); facet(mut t, a, c, m0.sub(s))
+    facet(mut t, c, m0.add(s), e); facet(mut t, m0.sub(s), c, e)
+}
+fn urn(d: u32) -> Model {
+    let m = tier("plant", d)
+    let n = seg(d, 32)
+    m.lathe([pr(0.0, 0.0), pr(0.178, 0.0), pr(0.184, 0.006), pr(0.184, 0.026), pr(0.170, 0.032), pr(0.170, 0.046), pr(0.150, 0.054), pr(0.128, 0.074), pr(0.122, 0.092), pr(0.140, 0.104), pr(0.144, 0.114)], n, id(), brass())
+    m.add(fluted([pr(0.140, 0.112), pr(0.190, 0.160), pr(0.222, 0.230), pr(0.242, 0.310), pr(0.250, 0.380)], if d == 2 { 5 } else { 18 }, few(d, 4, 2, 2), if d == 2 { 0.0 } else { 0.013 }), nero())
+    m.lathe([pr(0.246, 0.376), pr(0.262, 0.382), pr(0.262, 0.398), pr(0.250, 0.404), pr(0.250, 0.430), pr(0.270, 0.438), pr(0.280, 0.452), pr(0.278, 0.470), pr(0.262, 0.478), pr(0.240, 0.474), pr(0.232, 0.440)], n, id(), brass())
+    m.lathe([pr(0.236, 0.446), pr(0.150, 0.462), pr(0.0, 0.470)], seg(d, 16), id(), ink(34, 24, 20, 0.95))
+    let leaf = of(K_LEAF, ink(34, 96, 56, 0.40))
+    let old = of(K_LEAF, ink(66, 112, 50, 0.46))
+    let fronds = few(d, 11, 10, 8)
+    for i in 0..fronds {
+        let a = fl(i) * 2.399 + 0.3
+        let hi = fl(i) / fl(fronds)
+        let reach = 0.780 - 0.300 * hi
+        let lift = 0.560 + 0.420 * hi
+        let u = v(a.sin(), 0.0, a.cos())
+        let s = v(a.cos(), 0.0, 0.0 - a.sin())
+        let rib: Vec<bloodshot.V3> = []
+        let k = few(d, 9, 6, 4)
+        for j in 0..k + 1 { let t = fl(j) / fl(k); rib.push(u.mul(0.030 + reach * t * (0.55 + 0.45 * t)).add(v(0.0, 0.450 + lift * (1.62 * t - 0.92 * t * t * t), 0.0))) }
+        m.add(hose(rib.view_of(), 0.0085, 0.0020, few(d, 5, 4, 3), false), of(K_LEAF, ink(92, 116, 52, 0.5)))
+        let t = bloodshot.Mesh3D {}
+        let c = few(d, 15, 10, 5)
+        for j in 0..c {
+            let q = 0.24 + 0.76 * fl(j) / fl(c - 1)
+            let f = q * fl(k)
+            let b = fmaxu(f.to_u64(), 0)
+            let i0 = if b >= k { k - 1 } else { b }
+            let p = rib[i0].add(rib[i0 + 1].sub(rib[i0]).mul(f - fl(i0)))
+            let dir = rib[i0 + 1].sub(rib[i0]).unit()
+            let l = (0.300 * (q * 2.75 - 0.10).sin().abs() + 0.060) * (0.90 + 0.20 * dice(i * 40 + j, 1))
+            let w = (if d == 0 { 0.0145 } else if d == 1 { 0.0200 } else { 0.036 }) * (0.8 + 0.4 * dice(j, 7))
+            for z in 0..2 {
+                let sx: f32 = if z == 0 { -1.0 } else { 1.0 }
+                let e = s.mul(sx).add(dir.mul(0.55 + 0.7 * q)).add(v(0.0, 0.22 - 0.35 * q, 0.0)).unit()
+                let up = s.mul(sx).cross(dir).mul(sx).unit()
+                blade(mut t, p, e, if up.y < 0.0 { up.mul(-1.0) } else { up }, l, w, l * (0.22 + 0.20 * dice(j, 3)))
+            }
+        }
+        if c > 0 { blade(mut t, rib[k], rib[k].sub(rib[k - 1]).unit(), v(0.0, 1.0, 0.0), 0.120, 0.012, 0.03) }
+        m.add(both(t), if i < 3 { old } else { leaf })
+    }
+    m
+}
+
+// ── door furniture ──────────────────────────────────────────────────────────────────────────────────
+
+/// Post and rope. The rope runs back along -Z to a plate on the wall behind.
+fn stanchion(d: u32) -> Model {
+    let m = tier("stanchion", d)
+    let n = seg(d, 26)
+    m.lathe([pr(0.0, 0.0), pr(0.166, 0.0), pr(0.170, 0.006), pr(0.170, 0.016), pr(0.160, 0.022), pr(0.150, 0.024), pr(0.140, 0.034), pr(0.090, 0.046), pr(0.052, 0.058), pr(0.036, 0.074), pr(0.030, 0.094), pr(0.040, 0.104), pr(0.040, 0.116), pr(0.027, 0.124)], n, id(), brass())
+    m.add(fluted([pr(0.024, 0.120), pr(0.024, 0.140), pr(0.022, 0.820), pr(0.022, 0.840)], if d == 0 { 10 } else { 6 }, few(d, 3, 2, 1), if d == 0 { 0.004 } else { 0.0 }), brass())
+    m.lathe([pr(0.022, 0.836), pr(0.036, 0.842), pr(0.036, 0.854), pr(0.028, 0.860), pr(0.028, 0.900), pr(0.040, 0.906), pr(0.044, 0.916), pr(0.040, 0.926), pr(0.024, 0.932), pr(0.020, 0.944), pr(0.034, 0.958), pr(0.043, 0.980), pr(0.040, 1.004), pr(0.026, 1.022), pr(0.0, 1.030)], n, id(), brass())
+    let end: f32 = -1.460
+    let p: Vec<bloodshot.V3> = []
+    let k = few(d, 26, 14, 6)
+    for i in 0..k + 1 { let t = fl(i) / fl(k); p.push(v(0.0, 0.868 - 0.260 * 4.0 * t * (1.0 - t), -0.070 + (end + 0.130) * t)) }
+    m.hose(p.view_of(), 0.0230, segs(d, 9), of(K_VELVET, ink(150, 14, 32, 0.7)))
+    for s in 0..2 {
+        let q = if s == 0 { p[0] } else { p[k] }
+        let w = if s == 0 { p[0].sub(p[1]) } else { p[k].sub(p[k - 1]) }
+        m.lathe([pr(0.027, -0.040), pr(0.030, -0.034), pr(0.030, 0.010), pr(0.022, 0.018), pr(0.010, 0.024), pr(0.008, 0.034)], seg(d, 14), along(q, w), brass())
+        if d < 2 { m.ring(0.0145, 0.0040, segs(d, 12), 5, along(q.add(w.unit().mul(0.044)), v(1.0, 0.0, 0.0)), brass()) }
+    }
+    // Wall plate and hook.
+    m.lathe([pr(0.0, 0.022), pr(0.020, 0.020), pr(0.028, 0.012), pr(0.046, 0.010), pr(0.050, 0.0)], seg(d, 18), facing(0.0, 0.872, end), brass())
+    m.hose([v(0.0, 0.872, end + 0.016), v(0.0, 0.868, end + 0.040), v(0.0, 0.852, end + 0.052), v(0.0, 0.850, end + 0.070), v(0.0, 0.866, end + 0.078)], 0.0060, segs(d, 7), brass())
+    m
+}
+/// Main switch: enamelled cabinet, knife switch, two dials, conduit to the ceiling.
+fn breaker(d: u32) -> Model {
+    let m = tier("breaker", d)
+    let skin = ink(62, 84, 82, 0.42)
+    let r0: f32 = if d == 2 { 0.0 } else { 0.012 }
+    m.bx(v(0.0, 1.300, -0.010), v(0.620, 0.860, 0.180), r0, skin)
+    m.bx(v(0.0, 1.300, 0.088), v(0.560, 0.800, 0.024), r0 * 0.7, ink(76, 100, 96, 0.40))
+    m.casing_frame(0.560, 0.800, [0.0, 0.0, 0.0, 0.010, 0.008, 0.016, 0.018, 0.016, 0.026, 0.004], at(0.0, 1.300, 0.098), skin)
+    // Lit glass over the dials.
+    m.bx(v(0.0, 1.560, 0.104), v(0.420, 0.170, 0.012), 0.0, ember(ink(255, 196, 92, 0.3), 0.42))
+    m.casing_frame(0.450, 0.200, [0.0, 0.0, 0.0, 0.012, 0.006, 0.018, 0.016, 0.018, 0.020, 0.006], at(0.0, 1.560, 0.100), brass())
+    for s in 0..2 {
+        let x: f32 = if s == 0 { -0.105 } else { 0.105 }
+        let f = facing(x, 1.555, 0.108)
+        m.lathe([pr(0.070, 0.0), pr(0.072, 0.012), pr(0.062, 0.016), pr(0.060, 0.006), pr(0.0, 0.006)], seg(d, 24), f, brass())
+        m.lathe([pr(0.060, 0.0065), pr(0.0, 0.0070)], seg(d, 24), f, ember(ink(244, 226, 186, 0.4), 0.22))
+        if d < 2 { for i in 0..7 { let a = (fl(i) - 3.0) * 0.36; m.ray(a, 0.040, 0.054, 0.0014, 0.0014, 0.0012, at(x, 1.545, 0.1155), rubber()) }; m.ray(if s == 0 { 0.62 } else { -0.35 }, -0.012, 0.048, 0.0030, 0.0008, 0.0024, at(x, 1.545, 0.1165), ink(190, 28, 24, 0.4)) }
+    }
+    // Knife switch: slate, copper jaws, two blades, red handle.
+    m.bx(v(0.0, 1.220, 0.106), v(0.300, 0.340, 0.020), r0 * 0.3, ink(40, 42, 48, 0.5))
+    let cu = alloy(206, 118, 72, 0.32)
+    for s in 0..2 { let x: f32 = if s == 0 { -0.080 } else { 0.080 }
+        for y in [1.105f32, 1.335] { m.bx(v(x, y, 0.130), v(0.044, 0.040, 0.034), 0.003, cu); if d == 0 { m.stud(0.008, 0.006, 6, facing(x, y - 0.050 * (if y < 1.2 { 1.0 } else { -1.0 }), 0.116), brass()) } }
+        m.bx(v(x, 1.232, 0.158), v(0.012, 0.300, 0.034), 0.0, cu)
+    }
+    m.bx(v(0.0, 1.392, 0.166), v(0.210, 0.026, 0.026), 0.004, ink(24, 22, 24, 0.4))
+    m.add(hose([v(0.0, 1.392, 0.172), v(0.0, 1.402, 0.240)], 0.011, 0.011, segs(d, 8), false), steel())
+    m.lathe([pr(0.0, -0.010), pr(0.018, -0.006), pr(0.024, 0.020), pr(0.020, 0.060), pr(0.026, 0.080), pr(0.018, 0.096), pr(0.0, 0.100)], seg(d, 14), facing(0.0, 1.402, 0.234), Paint { emit: 0.10, ..ink(200, 30, 24, 0.3) })
+    if d < 2 {
+        // Fuses, plate, hinges, lamps, bolts.
+        for i in 0..5 { let x = (fl(i) - 2.0) * 0.072; m.lathe([pr(0.024, 0.0), pr(0.024, 0.016), pr(0.017, 0.022), pr(0.016, 0.034), pr(0.0, 0.036)], seg(d, 12), facing(x, 0.985, 0.100), ink(222, 214, 198, 0.3)); m.stud(0.006, 0.004, 6, facing(x, 0.985, 0.134), cu) }
+        for i in 0..3 { let q = if i == 0 { ink(255, 60, 40, 0.3) } else if i == 1 { ink(255, 180, 60, 0.3) } else { ink(80, 255, 130, 0.3) }; m.lathe([pr(0.013, 0.0), pr(0.013, 0.008), pr(0.009, 0.014), pr(0.0, 0.017)], 10, facing(0.200, 1.150 + fl(i) * 0.050, 0.100), ember(q, 0.40)) }
+        m.bx(v(-0.215, 1.220, 0.101), v(0.080, 0.110, 0.004), 0.0, ink(232, 190, 60, 0.5))
+        m.plate([-0.012, -0.034, 0.004, -0.004, 0.018, -0.002, 0.004, 0.036, -0.004, 0.006, -0.018, 0.004], 0.003, 0.001, at(-0.215, 1.220, 0.102), rubber())
+        for y in [1.02f32, 1.58] { m.tube(v(-0.292, y - 0.035, 0.092), v(-0.292, y + 0.035, 0.092), 0.010, 0.010, 8, steel()) }
+        m.tube(v(0.262, 1.300, 0.100), v(0.262, 1.300, 0.126), 0.012, 0.012, 8, brass()); m.bx(v(0.262, 1.300, 0.128), v(0.016, 0.070, 0.012), 0.003, brass())
+    }
+    // Conduit.
+    for i in 0..3 { let x = (fl(i) - 1.0) * 0.130; 
+        m.tube(v(x, 1.720, -0.020), v(x, 3.600, -0.020), 0.021, 0.021, segs(d, 9), steel())
+        if d < 2 { m.lathe([pr(0.021, 1.730), pr(0.032, 1.732), pr(0.032, 1.756), pr(0.021, 1.762)], seg(d, 10), at(x, 0.0, -0.020), brass()); for y in [2.20f32, 2.90, 3.45] { m.bx(v(x, y, -0.026), v(0.066, 0.026, 0.050), 0.004, steel()) } } }
+    m.hose(curve([v(0.14, 0.875, 0.0), v(0.15, 0.700, 0.010), v(0.10, 0.400, -0.030), v(0.13, 0.05, -0.040)], few(d, 4, 3, 1)).view_of(), 0.018, segs(d, 8), rubber())
+    m
+}
+/// Hanging lamp: spun-metal bell on a rod. The origin is the bulb.
+fn pendant(d: u32) -> Model {
+    let m = tier("pendant", d)
+    let n = seg(d, 28)
+    m.lathe([pr(0.210, -0.030), pr(0.216, -0.026), pr(0.216, -0.014), pr(0.206, -0.008), pr(0.190, 0.030), pr(0.150, 0.080), pr(0.096, 0.112), pr(0.090, 0.124), pr(0.066, 0.130), pr(0.062, 0.156), pr(0.044, 0.164), pr(0.040, 0.196), pr(0.018, 0.206), pr(0.010, 0.220)], n, id(), lacquer())
+    m.lathe([pr(0.040, 0.150), pr(0.090, 0.116), pr(0.144, 0.076), pr(0.184, 0.026), pr(0.208, -0.028)], n, id(), ember(alloy(255, 206, 130, 0.4), 0.10))
+    for i in 0..3 { let q = fl(i); m.lathe([pr(0.2165 - q * 0.066, -0.030 + q * 0.066 + q * q * 0.014), pr(0.2225 - q * 0.066, -0.022 + q * 0.064 + q * q * 0.014), pr(0.2165 - q * 0.066, -0.012 + q * 0.064 + q * q * 0.014)], n, id(), brass()) }
+    m.lathe([pr(0.0, -0.046), pr(0.030, -0.036), pr(0.042, -0.006), pr(0.034, 0.030), pr(0.020, 0.060)], seg(d, 16), id(), glow(255, 206, 140))
+    m.tube(v(0.0, 0.200, 0.0), v(0.0, 1.300, 0.0), 0.007, 0.007, segs(d, 6), brass())
+    m
+}
+
+// ── neon ────────────────────────────────────────────────────────────────────────────────────────────
+
+/// A lit tube with its black-painted ends turned back into the board, and glass stand-offs along it.
+fn Model.neon(mut m: Model, p: [bloodshot.V3], r: f32, turn_back: f32, d: u32, c: Paint) {
+    m.hose(p, r, segs(d, 8), c)
+    let ends = [(p[0], p[1]), (p[p.len - 1], p[p.len - 2])]
+    for e in ends {
+        let a = e.0
+        let o = a.sub(e.1).unit()
+        m.hose([a.sub(o.mul(0.004)), a.add(o.mul(r * 1.6)), a.add(o.mul(r * 2.4)).add(v(0.0, 0.0, 0.0 - turn_back * 0.5)), a.add(o.mul(r * 2.4)).add(v(0.0, 0.0, 0.0 - turn_back))], r * 1.12, segs(d, 7), rubber())
+    }
+}
+fn at_letter(o: f32, x: f32, y: f32) -> bloodshot.V3 { v((x + o - 2.690) * 0.62, y * 0.62, 0.0) }
+fn neon_word(d: u32) -> Model {
+    let m = tier("neon_velvet", d)
+    // Board: black enamel in a stepped brass frame, bulbs all the way round.
+    m.bx(v(0.0, 0.180, -0.040), v(3.860, 1.060, 0.110), if d == 2 { 0.0 } else { 0.012 }, lacquer())
+    m.casing_frame(3.860, 1.060, [0.0, 0.0, 0.0, 0.030, 0.008, 0.038, 0.022, 0.038, 0.022, 0.022, 0.070, 0.022, 0.070, 0.034, 0.078, 0.034, 0.078, 0.004], at(0.0, 0.180, 0.012), brass())
+    if d < 2 {
+        let nx: u64 = if d == 0 { 37 } else { 25 }
+        let ny: u64 = if d == 0 { 9 } else { 6 }
+        let hot = ember(ink(255, 176, 96, 0.3), 0.21)
+        for i in 0..nx { for y in [-0.304f32, 0.664] { m.add_at(bloodshot.Mesh3D.icosphere(0.017, 1), at((fl(i) / fl(nx - 1) - 0.5) * 3.768, y, 0.044), hot) } }
+        for i in 1..ny { for x in [-1.884f32, 1.884] { m.add_at(bloodshot.Mesh3D.icosphere(0.017, 1), at(x, -0.304 + fl(i) / fl(ny) * 0.968, 0.044), hot) } }
+        // Faint gilt rays behind the word.
+        for i in 0..17 { let a = (fl(i) - 8.0) * 0.176; let far = fmin(0.80 / fmax(a.cos(), 0.001), 1.78 / fmax(a.sin().abs(), 0.001)); m.ray(a, 0.300, far, 0.004, 0.012, 0.004, at(0.0, -0.210, 0.014), if i % 2 == 0 { bronze() } else { alloy(92, 62, 40, 0.5) }) }
+    }
+    let strokes: Vec<Vec<bloodshot.V3>> = []
+    let word: [(u64, f32); 6] = [(0, 0.0), (1, 0.98), (2, 1.93), (0, 2.80), (1, 3.78), (3, 4.68)]
+    for w in word {
+        if w.0 == 0 { strokes.push([at_letter(w.1, 0.0, 1.0), at_letter(w.1, 0.36, 0.0), at_letter(w.1, 0.72, 1.0)].to_vec()) }
+        if w.0 == 1 { strokes.push([at_letter(w.1, 0.66, 1.0), at_letter(w.1, 0.04, 1.0), at_letter(w.1, 0.04, 0.0), at_letter(w.1, 0.66, 0.0)].to_vec()); strokes.push([at_letter(w.1, 0.16, 0.52), at_letter(w.1, 0.54, 0.52)].to_vec()) }
+        if w.0 == 2 { strokes.push([at_letter(w.1, 0.04, 1.0), at_letter(w.1, 0.04, 0.0), at_letter(w.1, 0.62, 0.0)].to_vec()) }
+        if w.0 == 3 { strokes.push([at_letter(w.1, 0.0, 1.0), at_letter(w.1, 0.72, 1.0)].to_vec()); strokes.push([at_letter(w.1, 0.36, 0.90), at_letter(w.1, 0.36, 0.0)].to_vec()) }
+    }
+    for k in strokes {
+        // Sheet-metal letter, then the glass on it.
+        for i in 1..k.len() {
+            let a = k[i - 1]
+            let b = k[i]
+            let o = b.sub(a)
+            let xf = rolled(at((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 0.0), std.f32.atan2(o.y, o.x))
+            m.bx_at(v(o.length() + 0.118, 0.118, 0.026), 0.0, xf.compose(at(0.0, 0.0, 0.028)), gilt())
+            m.bx_at(v(o.length() + 0.096, 0.096, 0.026), 0.0, xf.compose(at(0.0, 0.0, 0.034)), ink(56, 8, 14, 0.24))
+        }
+        let up: Vec<bloodshot.V3> = []
+        for q in k { up.push(q.add(v(0.0, 0.0, 0.078))) }
+        let path = if up.len() > 2 { bent(up.view_of(), 0.060, few(d, 5, 3, 1)) } else { up.clone() }
+        m.neon(path.view_of(), 0.0165, 0.030, d, glow(255, 40, 70))
+        if d == 0 { for i in 1..k.len() { let q = k[i - 1].lerp(k[i], 0.5); m.tube(v(q.x, q.y, 0.044), v(q.x, q.y, 0.074), 0.009, 0.007, 7, ink(210, 200, 196, 0.1)) } }
+    }
+    m.neon([v(-1.66, -0.150, 0.056), v(-0.30, -0.150, 0.056)], 0.0115, 0.030, d, Paint { emit: 0.8, tint: 0.0, ..glow(255, 120, 40) })
+    m.neon([v(0.30, -0.150, 0.056), v(1.66, -0.150, 0.056)], 0.0115, 0.030, d, Paint { emit: 0.8, tint: 0.0, ..glow(255, 120, 40) })
+    m.plate([0.0, -0.066, 0.170, 0.0, 0.0, 0.066, -0.170, 0.0], 0.030, 0.014, at(0.0, -0.150, 0.014), gilt())
+    // Brackets up to the wall.
+    if d < 2 { for x in [-1.50f32, 1.50] { m.bx(v(x, 0.740, -0.040), v(0.050, 0.070, 0.050), 0.004, iron()); m.hose([v(x, 0.720, -0.020), v(x, 0.900, -0.090), v(x, 0.980, -0.150)], 0.012, 7, iron()) } }
+    m
+}
+fn neon_fan(d: u32) -> Model {
+    let m = tier("neon_fan", d)
+    // Leaves of black lacquer edged in brass, a tube on each.
+    let k: u64 = 9
+    for i in 0..k {
+        let a = (fl(i) - 4.0) * 0.300
+        let far = 1.260 - 0.012 * (fl(i) - 4.0) * (fl(i) - 4.0)
+        m.ray(a, 0.200, far, 0.030, 0.186, 0.018, at(0.0, 0.0, -0.060), gilt())
+        m.ray(a, 0.216, far - 0.018, 0.024, 0.172, 0.014, at(0.0, 0.0, -0.048), if i % 2 == 0 { lacquer() } else { ink(74, 14, 24, 0.2) })
+        let p = [v(a.sin() * 0.300, a.cos() * 0.300, 0.0), v(a.sin() * (far - 0.100), a.cos() * (far - 0.100), 0.0)]
+        m.neon(p, 0.0115, 0.040, d, Paint { emit: 0.55, ..glow(255, 255, 255) })
+        if d == 0 { for t in [0.45f32, 0.80] { m.tube(v(a.sin() * far * t, a.cos() * far * t, -0.036), v(a.sin() * far * t, a.cos() * far * t, -0.004), 0.008, 0.006, 6, ink(210, 200, 196, 0.1)) } }
+    }
+    let n = few(d, 30, 18, 8)
+    let arc: Vec<bloodshot.V3> = []
+    let trim: Vec<bloodshot.V3> = []
+    for i in 0..n + 1 { let a = (fl(i) / fl(n) - 0.5) * 2.60; arc.push(v(a.sin() * 1.315, a.cos() * 1.315, 0.0)); trim.push(v(a.sin() * 1.360, a.cos() * 1.360, -0.044)) }
+    m.neon(arc.view_of(), 0.0125, 0.040, d, Paint { emit: 0.7, ..glow(255, 255, 255) })
+    m.hose(trim.view_of(), 0.018, segs(d, 7), brass())
+    m.plate([-0.240, 0.0, 0.240, 0.0, 0.226, 0.088, 0.170, 0.170, 0.088, 0.226, 0.0, 0.240, -0.088, 0.226, -0.170, 0.170, -0.226, 0.088], 0.050, 0.018, at(0.0, 0.0, -0.060), gilt())
+    if d < 2 { m.plate([-0.160, 0.0, 0.160, 0.0, 0.150, 0.060, 0.112, 0.114, 0.0, 0.160, -0.112, 0.114, -0.150, 0.060], 0.070, 0.016, at(0.0, 0.0, -0.060), ink(74, 14, 24, 0.2)); m.hose([v(0.0, -0.01, -0.06), v(0.02, -0.12, -0.075), v(0.0, -0.40, -0.075)], 0.008, 6, rubber()) }
+    m.bx(v(0.0, -0.020, -0.040), v(0.560, 0.036, 0.050), 0.004, brass())
+    m
+}
+/// One metre of wall neon, stretched along X in the world: only details that survive stretching.
+fn neon_bar(d: u32) -> Model {
+    let m = tier("neon_bar", d)
+    m.tube(v(-0.497, 0.0, 0.0), v(0.497, 0.0, 0.0), 0.0155, 0.0155, segs(d, 10), glow(255, 255, 255))
+    if d < 2 {
+        m.mold([-0.070, -0.052, -0.040, -0.052, -0.034, -0.046, -0.034, -0.038, -0.046, -0.034, -0.050, -0.026], -0.5, 0.5, id(), brass())
+        m.mold([-0.050, 0.026, -0.046, 0.034, -0.034, 0.038, -0.034, 0.046, -0.040, 0.052, -0.070, 0.052], -0.5, 0.5, id(), brass())
+        m.mold([-0.050, -0.026, -0.044, 0.0, -0.050, 0.026], -0.5, 0.5, id(), ember(alloy(236, 220, 210, 0.22), 0.0))
+        for s in 0..2 { let x: f32 = if s == 0 { -0.4975 } else { 0.4975 }; m.bx(v(x, 0.0, -0.034), v(0.005, 0.044, 0.076), 0.0, rubber()) }
+        for i in 0..5 { m.bx(v((fl(i) - 2.0) * 0.20, 0.0, -0.030), v(0.0022, 0.038, 0.030), 0.0, steel()) }
+    }
+    m
+}
+/// Floor light: a glass rib in a brass kerb. Stretched along X like the wall tube.
+fn neon_edge(d: u32) -> Model {
+    let m = tier("neon_edge", d)
+    m.mold([0.062, -0.032, 0.062, -0.022, 0.054, -0.016, 0.026, -0.008, 0.024, -0.012], -0.5, 0.5, id(), brass())
+    m.mold([0.062, -0.032, 0.062, -0.022, 0.054, -0.016, 0.026, -0.008, 0.024, -0.012], -0.5, 0.5, id().yaw(std.f32.PI), brass())
+    let n = few(d, 8, 5, 3)
+    // The rib is a half round lying along X.
+    let rows: Vec<Vec<bloodshot.V3>> = []
+    for i in 0..n + 1 { let a = (fl(i) / fl(n)) * std.f32.PI; let z = a.cos() * 0.0235; let y = -0.014 + a.sin() * 0.0200; rows.push([v(-0.5, y, z), v(0.5, y, z)]) }
+    m.add(bloodshot.mesh_loft(rows.view_of(), bloodshot.LoftSpec { closed_u: false }), glow(255, 255, 255))
+    m
+}
+
+// ── debris ──────────────────────────────────────────────────────────────────────────────────────────
+
+fn chunk(name: str, size: bloodshot.V3, seed: u32, p: Paint) -> Model { let m = Model.new(name); m.add(lump(size, seed, 0.0), p); m }
+/// Split timber: a few long splinters still holding together.
+fn splinter(name: str, p: Paint) -> Model {
+    let m = Model.new(name)
+    for i in 0..5 {
+        let l = 0.40 - 0.16 * dice(i, 1)
+        let w = 0.022 + 0.018 * dice(i, 2)
+        let h = 0.014 + 0.018 * dice(i, 3)
+        let x = (dice(i, 4) - 0.5) * 0.12
+        let z = (fl(i) - 2.0) * 0.017
+        let t = bloodshot.Mesh3D {}
+        let e0 = v(x - l * 0.5, (dice(i, 6) - 0.5) * 0.020, z)
+        let e1 = v(x + l * 0.5, (dice(i, 7) - 0.5) * 0.020, z + 0.006)
+        let q = [v(x - l * 0.30, 0.0 - h, z - w * 0.5), v(x - l * 0.34, 0.0 - h * 0.7, z + w * 0.5), v(x - l * 0.38, h, z + w * 0.4), v(x - l * 0.28, h, z - w * 0.5)]
+        let g = [v(x + l * 0.34, 0.0 - h, z - w * 0.4), v(x + l * 0.28, 0.0 - h, z + w * 0.5), v(x + l * 0.32, h * 0.8, z + w * 0.5), v(x + l * 0.24, h, z - w * 0.5)]
+        for k in 0..4 { let j = (k + 1) % 4; facet(mut t, q[k], q[j], g[j]); facet(mut t, q[k], g[j], g[k]); facet(mut t, q[j], q[k], e0); facet(mut t, g[k], g[j], e1) }
+        m.add(t, p)
+    }
+    m
+}
+/// A piece of plate glass: sharp outline, ground edge.
+fn shard(name: str, q: [f32], t: f32, p: Paint) -> Model {
+    let m = Model.new(name)
+    m.add(moved(plate_mesh(q, t, t * 0.6, true), lying(0.0, 0.0 - t * 0.5, 0.0)), p)
+    m
+}
+fn casing(d: u32) -> Model {
+    let m = tier("casing", d)
+    let xf = facing(0.0, 0.0, 0.0)
+    m.lathe([pr(0.0, -0.0215), pr(0.0040, -0.0215), pr(0.0045, -0.0225), pr(0.0100, -0.0225), pr(0.0106, -0.0215), pr(0.0106, -0.0195), pr(0.0084, -0.0185), pr(0.0090, -0.0165), pr(0.0090, 0.0120), pr(0.0074, 0.0160), pr(0.0074, 0.0220), pr(0.0064, 0.0220), pr(0.0062, 0.0050), pr(0.0, 0.0040)], if d == 0 { 14 } else if d == 1 { 8 } else { 5 }, xf, brass())
+    m
+}

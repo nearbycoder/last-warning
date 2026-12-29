@@ -1,0 +1,168 @@
+/// Collision world: upright boxes (any yaw) and cylinders with heights. Actors are circles, shots are rays,
+/// debris are points. A few hundred shapes behind a coarse grid.
+namespace lw
+
+pub const F_WALK: u32 = 1
+pub const F_SHOT: u32 = 2
+pub const F_VAULT: u32 = 4
+pub const F_GLASS: u32 = 8
+
+@derive(Copy)
+pub struct Solid {
+    pub c: V3
+    /// Half extents; for a cylinder `hx` is the radius and `hz` is 0.
+    pub hx: f32
+    pub hz: f32
+    pub yaw: f32 = 0.0
+    pub top: f32 = 3.0
+    pub flags: u32 = 3
+    /// Prop index + 1, or 0 for level geometry.
+    pub prop: u32 = 0
+}
+
+@derive(Copy)
+pub struct Push { pub hit: bool, pub at: V3, pub n: V3, pub id: u32 }
+@derive(Copy)
+pub struct Ray { pub hit: bool, pub t: f32, pub n: V3, pub id: u32 }
+
+pub struct Solids {
+    pub s: Vec<Solid>
+    pub nx: u64
+    pub nz: u64
+    pub cell: f32
+    pub grid: Vec<Vec<u32>>
+}
+
+pub fn Solids.new(w: f32, d: f32) -> Solids {
+    let cell: f32 = 2.0
+    let nx = (w / cell).to_u64() + 1
+    let nz = (d / cell).to_u64() + 1
+    let g = Solids { s: [], nx, nz, cell, grid: [] }
+    for _ in 0..nx * nz { g.grid.push([]) }
+    g
+}
+fn Solids.cell_of(w: Solids, x: f32, z: f32) -> (u64, u64) {
+    let i = clamp(x / w.cell, 0.0, (w.nx - 1).to_f32()).to_u64()
+    let j = clamp(z / w.cell, 0.0, (w.nz - 1).to_f32()).to_u64()
+    (i, j)
+}
+pub fn Solids.clear(mut w: Solids) {
+    w.s.clear()
+    for i in 0..w.grid.len() { w.grid[i].clear() }
+}
+pub fn Solids.add(mut w: Solids, s: Solid) {
+    let id = w.s.len().to_u32()
+    w.s.push(s)
+    let r = if s.hz > 0.0 { let (sn, cs) = s.yaw.sin_cos(); v3(cs.abs() * s.hx + sn.abs() * s.hz, 0.0, sn.abs() * s.hx + cs.abs() * s.hz) } else { v3(s.hx, 0.0, s.hx) }
+    // Pad by the largest actor radius so a single-cell lookup is enough.
+    let pad: f32 = 0.7
+    let a = w.cell_of(s.c.x - r.x - pad, s.c.z - r.z - pad)
+    let b = w.cell_of(s.c.x + r.x + pad, s.c.z + r.z + pad)
+    for i in a.0..=b.0 { for j in a.1..=b.1 { w.grid[j * w.nx + i].push(id) } }
+}
+
+/// Signed distance and outward normal from a point to a shape on the floor plane.
+pub fn Solid.near(s: Solid, p: V3) -> (f32, V3) {
+    let d = p.sub(s.c).flat()
+    if s.hz <= 0.0 {
+        let l = d.len2()
+        let n = if l > 0.0001 { d.mul(1.0 / l) } else { v3(1.0, 0.0, 0.0) }
+        return (l - s.hx, n)
+    }
+    let l = d.yaw(0.0 - s.yaw)
+    let qx = l.x.abs() - s.hx
+    let qz = l.z.abs() - s.hz
+    let sx: f32 = if l.x < 0.0 { -1.0 } else { 1.0 }
+    let sz: f32 = if l.z < 0.0 { -1.0 } else { 1.0 }
+    if qx > 0.0 && qz > 0.0 {
+        let m = (qx * qx + qz * qz).sqrt()
+        (m, v3(sx * qx / m, 0.0, sz * qz / m).yaw(s.yaw))
+    } else if qx > qz { (qx, v3(sx, 0.0, 0.0).yaw(s.yaw)) } else { (qz, v3(0.0, 0.0, sz).yaw(s.yaw)) }
+}
+
+/// Resolve a circle against everything taller than its feet. `over` lets airborne points clear low shapes.
+pub fn Solids.push_out(w: Solids, p: V3, r: f32, over: bool) -> Push {
+    let out = Push { hit: false, at: p, n: V3 {}, id: 0 }
+    let c = w.cell_of(p.x, p.z)
+    let ids = w.grid[c.1 * w.nx + c.0].view_of()
+    for _ in 0..2 {
+        for id in ids {
+            let s = w.s[id.to_u64()]
+            if s.flags & F_WALK == 0 { continue }
+            if over && p.y > s.top - 0.02 { continue }
+            let (d, n) = s.near(out.at)
+            if d < r {
+                out.at = out.at.add(n.mul(r - d))
+                out.hit = true
+                out.n = n
+                out.id = id
+            }
+        }
+    }
+    out
+}
+
+/// Move a circle from one resolved spot to another. Whatever the furniture does, it never ends up on the far side of a wall.
+pub fn Solids.slide_to(w: Solids, from: V3, to: V3, r: f32) -> Push {
+    let out = w.push_out(v3(to.x, 0.1, to.z), r, false)
+    let d = out.at.sub(from).flat()
+    let l = d.len2()
+    if l > 0.0001 {
+        let wall = w.ray(v3(from.x, 0.1, from.z), d.mul(1.0 / l), l, F_WALK)
+        if wall.hit && w.s[wall.id.to_u64()].prop == 0 { out.at = v3(from.x, 0.1, from.z); out.hit = true; out.n = wall.n; out.id = wall.id }
+    }
+    out
+}
+
+/// First shape hit by a segment travelling from `a` along unit `d` for `len`, at the height of `a`.
+pub fn Solids.ray(w: Solids, a: V3, d: V3, len: f32, mask: u32) -> Ray {
+    let best = Ray { hit: false, t: len, n: V3 {}, id: 0 }
+    // Walk the coarse grid.
+    let steps = (len / (w.cell * 0.5)).to_u64() + 1
+    let seen: u32 = 0xffffffff
+    for k in 0..=steps {
+        let t = fmin(k.to_f32() * w.cell * 0.5, len)
+        if t - w.cell > best.t { break }
+        let c = w.cell_of(a.x + d.x * t, a.z + d.z * t)
+        let cid = (c.1 * w.nx + c.0).to_u32()
+        if cid == seen { continue }
+        seen = cid
+        for id in w.grid[cid.to_u64()] {
+            let s = w.s[id.to_u64()]
+            if s.flags & mask == 0 { continue }
+            let h = a.y + d.y * t
+            if h > s.top { continue }
+            let q = a.sub(s.c).flat()
+            if s.hz <= 0.0 {
+                let b = q.dot(d)
+                let cc = q.dot(q) - s.hx * s.hx
+                let disc = b * b - cc
+                if disc < 0.0 || cc < 0.0 { continue }
+                let hit = 0.0 - b - disc.sqrt()
+                if hit >= 0.0 && hit < best.t { best = Ray { hit: true, t: hit, n: q.add(d.mul(hit)).unit2(), id } }
+            } else {
+                let o = q.yaw(0.0 - s.yaw)
+                let v = d.flat().yaw(0.0 - s.yaw)
+                let ix = 1.0 / (if v.x.abs() < 0.00001 { 0.00001 } else { v.x })
+                let iz = 1.0 / (if v.z.abs() < 0.00001 { 0.00001 } else { v.z })
+                let x0 = (0.0 - s.hx - o.x) * ix
+                let x1 = (s.hx - o.x) * ix
+                let z0 = (0.0 - s.hz - o.z) * iz
+                let z1 = (s.hz - o.z) * iz
+                let tn = fmax(fmin(x0, x1), fmin(z0, z1))
+                let tf = fmin(fmax(x0, x1), fmax(z0, z1))
+                if tn > tf || tf < 0.0 || tn < 0.0 || tn >= best.t { continue }
+                let n = if fmin(x0, x1) > fmin(z0, z1) { v3(if v.x > 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0) } else { v3(0.0, 0.0, if v.z > 0.0 { -1.0 } else { 1.0 }) }
+                best = Ray { hit: true, t: tn, n: n.yaw(s.yaw), id }
+            }
+        }
+    }
+    best
+}
+pub fn Solids.sees(w: Solids, a: V3, b: V3) -> bool {
+    let d = b.sub(a)
+    let l = d.len2()
+    if l < 0.01 { return true }
+    let r = w.ray(a, d.mul(1.0 / l), l, F_SHOT)
+    !r.hit
+}

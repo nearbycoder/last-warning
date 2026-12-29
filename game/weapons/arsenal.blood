@@ -1,0 +1,105 @@
+/// Everything Vale can hold. Numbers are tuned for rhythm, not realism.
+namespace lw
+
+@derive(Copy, Eq)
+pub enum Grip { Fists, Pistol, Twin, Long, Blade, Item }
+
+@derive(Copy)
+pub struct Arm {
+    pub mesh: u32
+    pub grip: Grip
+    pub mag: u32 = 0
+    /// Seconds between shots.
+    pub rate: f32 = 0.2
+    pub dmg: f32 = 0.0
+    pub spread: f32 = 0.02
+    pub pellets: u32 = 1
+    pub speed: f32 = 46.0
+    pub auto: bool = false
+    pub kick: f32 = 0.5
+    pub knock: f32 = 1.0
+    pub stagger: f32 = 8.0
+    pub pierce: u32 = 0
+    pub reload: f32 = 0.8
+    pub burst: u32 = 0
+    /// Metres from grip to muzzle.
+    pub barrel: f32 = 0.22
+    pub tint: Tint = Tint { r: 1.0, g: 0.62, b: 0.30, glow: 1.0 }
+    pub sound: u32 = 0
+}
+
+pub const A_NONE: u32 = 0
+pub const A_KITE: u32 = 1
+pub const A_TWIN: u32 = 2
+pub const A_MAGISTRATE: u32 = 3
+pub const A_HORNET: u32 = 4
+pub const A_VERDICT: u32 = 5
+pub const A_LANCER: u32 = 6
+pub const A_HALO: u32 = 7
+pub const A_BATON: u32 = 8
+pub const A_RAPIER: u32 = 9
+pub const A_CUE: u32 = 10
+pub const A_BOTTLE: u32 = 11
+pub const A_STOOL: u32 = 12
+pub const A_BUCKET: u32 = 13
+
+pub const ARMS: [Arm; 14] = [
+    Arm { mesh: M_ORB, grip: Grip.Fists },
+    Arm { mesh: M_KITE, grip: Grip.Pistol, mag: 15, rate: 0.135, dmg: 17.0, spread: 0.018, kick: 0.45, reload: 0.72, sound: S_KITE },
+    Arm { mesh: M_KITE, grip: Grip.Twin, mag: 30, rate: 0.075, dmg: 15.0, spread: 0.045, kick: 0.40, reload: 1.0, sound: S_KITE },
+    Arm { mesh: M_MAGISTRATE, grip: Grip.Pistol, mag: 6, rate: 0.34, dmg: 58.0, spread: 0.006, kick: 1.1, knock: 3.2, stagger: 40.0, pierce: 2, reload: 1.05, speed: 60.0, barrel: 0.32, sound: S_MAGNUM },
+    Arm { mesh: M_HORNET, grip: Grip.Long, mag: 32, rate: 0.066, dmg: 11.0, spread: 0.060, auto: true, kick: 0.30, knock: 0.7, stagger: 5.0, reload: 0.85, barrel: 0.36, sound: S_SMG },
+    Arm { mesh: M_VERDICT, grip: Grip.Long, mag: 6, rate: 0.52, dmg: 13.0, spread: 0.150, pellets: 9, kick: 1.5, knock: 2.6, stagger: 14.0, reload: 1.15, speed: 42.0, barrel: 0.56, sound: S_SHOTGUN },
+    Arm { mesh: M_LANCER, grip: Grip.Long, mag: 24, rate: 0.30, dmg: 20.0, spread: 0.014, burst: 3, kick: 0.42, knock: 1.2, stagger: 10.0, reload: 0.95, speed: 58.0, barrel: 0.52, tint: Tint { r: 1.0, g: 0.80, b: 0.45, glow: 1.0 }, sound: S_RIFLE },
+    Arm { mesh: M_HALO, grip: Grip.Long, mag: 8, rate: 0.62, dmg: 46.0, spread: 0.0, kick: 1.2, knock: 4.0, stagger: 100.0, pierce: 9, reload: 1.2, speed: 34.0, barrel: 0.44, tint: Tint { r: 0.35, g: 0.70, b: 1.0, glow: 1.4 }, sound: S_HALO },
+    Arm { mesh: M_BATON, grip: Grip.Blade, mag: 14, tint: Tint { r: 0.35, g: 0.70, b: 1.0, glow: 1.0 } },
+    Arm { mesh: M_RAPIER, grip: Grip.Blade, mag: 18, tint: Tint { r: 1.0, g: 0.80, b: 0.50, glow: 1.0 } },
+    Arm { mesh: M_CUE, grip: Grip.Blade, mag: 6 },
+    Arm { mesh: M_BOTTLE, grip: Grip.Item, mag: 1 },
+    Arm { mesh: M_STOOL, grip: Grip.Item, mag: 2 },
+    Arm { mesh: M_BUCKET, grip: Grip.Item, mag: 2 }
+]
+pub fn arm_of(id: u32) -> Arm { ARMS[id.to_u64()] }
+/// Metres from the grip to where the other hand holds on; 0 for one-handed things.
+pub fn fore_of(id: u32) -> f32 { match id { A_HORNET => 0.225, A_VERDICT => 0.315, A_LANCER => 0.290, A_HALO => 0.175, _ => 0.0 } }
+pub fn is_gun(id: u32) -> bool { let g = arm_of(id).grip; g == Grip.Pistol || g == Grip.Twin || g == Grip.Long }
+
+// ── sound ids (audio/bank.blood renders them in this order) ─────────────────────────────────────────
+pub const S_KITE: u32 = 0
+pub const S_MAGNUM: u32 = 1
+pub const S_SMG: u32 = 2
+pub const S_SHOTGUN: u32 = 3
+pub const S_RIFLE: u32 = 4
+pub const S_HALO: u32 = 5
+pub const S_DRY: u32 = 6
+pub const S_RELOAD: u32 = 7
+pub const S_PUNCH: u32 = 8
+pub const S_KICK: u32 = 9
+pub const S_SWISH: u32 = 10
+pub const S_BONE: u32 = 11
+pub const S_CLANG: u32 = 12
+pub const S_GLASS: u32 = 13
+pub const S_GLASS_BIG: u32 = 14
+pub const S_WOOD: u32 = 15
+pub const S_STONE: u32 = 16
+pub const S_BODY: u32 = 17
+pub const S_STEP: u32 = 18
+pub const S_DODGE: u32 = 19
+pub const S_SLIDE: u32 = 20
+pub const S_PICKUP: u32 = 21
+pub const S_FOCUS_IN: u32 = 22
+pub const S_FOCUS_OUT: u32 = 23
+pub const S_PERFECT: u32 = 24
+pub const S_RANK: u32 = 25
+pub const S_TELL: u32 = 26
+pub const S_TELL_HEAVY: u32 = 27
+pub const S_BLAST: u32 = 28
+pub const S_HURT: u32 = 29
+pub const S_FINISH: u32 = 30
+pub const S_SPARK_HIT: u32 = 31
+pub const S_WHIZ: u32 = 32
+pub const S_CHANDELIER: u32 = 33
+pub const S_POWER: u32 = 34
+pub const S_CASING: u32 = 35
+pub const S_BLADE: u32 = 36
+pub const S_UI: u32 = 37

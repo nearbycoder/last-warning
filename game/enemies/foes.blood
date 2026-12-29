@@ -1,0 +1,335 @@
+/// The room's side of the choreography. Attacks are always announced, a few at a time, and always answerable.
+namespace lw
+
+pub fn Game.spawn(mut g: Game, kind: u32, arm: u32, x: f32, z: f32, awake: bool) -> u64 {
+    let p = v3(x, 0.0, z)
+    let a = person(kind, p, g.act[0].p.sub(p).heading())
+    a.arm = arm
+    a.ammo = 99
+    a.awake = awake
+    a.cd = g.rng.range(0.7, 1.6)
+    a.side = if g.rng.chance(0.5) { 1.0 } else { -1.0 }
+    a.seen = -9.0
+    match kind {
+        K_RUNNER => { a.hp = 34.0; a.stag_max = 34.0; a.want = 6.0 }
+        K_DUELIST => { a.hp = 78.0; a.stag_max = 74.0; a.guard = 4.0; a.want = 3.2 }
+        K_WARDEN => { a.hp = 120.0; a.stag_max = 120.0; a.guard = 150.0; a.scale = 1.14; a.want = 2.2 }
+        K_MAITRE => { a.hp = 960.0; a.stag_max = 210.0; a.guard = 6.0; a.scale = 1.06; a.want = 3.6 }
+        _ => { a.hp = 46.0; a.stag_max = 46.0; a.want = if is_gun(arm) { 7.0 } else { 1.4 } }
+    }
+    if g.opt.level == 0 { a.hp = a.hp * 0.85 }
+    a.max = a.hp
+    let t = g.vis.range(0.85, 1.15)
+    a.tint = rgb(t, t, t)
+    g.act.push(a)
+    g.act.len() - 1
+}
+
+fn Game.busy_foes(g: Game) -> u32 {
+    let n: u32 = 0
+    for k in 1..g.act.len() { let a = g.act[k]; if a.alive() && (a.tell > 0.0 || a.burst > 0) { n += 1 } }
+    n
+}
+
+fn tell_mark(mut g: Game, k: u64, heavy: bool) {
+    let a = g.act[k]
+    let at = a.body.j[skel.HAND_R]
+    // Red cannot be parried cheaply, yellow can. It outlasts any flash and is drawn over everything.
+    let long: f32 = if heavy { 0.42 } else { 0.30 }
+    g.fx.emit(Particle { p: at, life: long, max: long, size: if heavy { 0.72 } else { 0.50 }, c: if heavy { v3(7.0, 0.7, 0.45) } else { v3(5.6, 4.2, 1.5) }, kind: S_WARN })
+    g.play(if heavy { S_TELL_HEAVY } else { S_TELL }, a.p, 0.75, 1.0)
+}
+/// Begin a melee attack: plan 2 light, 3 lunge, 4 bash, 5 whirl, 6 fan.
+fn Game.swing(mut g: Game, k: u64, v: u32, plan: u32, pace: f32) {
+    // Matinee gives blades the same extra time it gives guns.
+    let rate = if g.opt.level == 0 { pace / 1.3 } else { pace }
+    g.act[k].start(St.Act, v, 0.09)
+    g.act[k].rate = rate
+    g.act[k].plan = plan
+    g.act[k].tell = g.lib.v[v.to_u64()].hit / rate
+    g.act[k].struck = false
+    tell_mark(mut g, k, plan != 2)
+}
+
+pub fn Game.step_foes(mut g: Game) {
+    for k in 1..g.act.len() { if g.act[k].alive() { g.step_foe(k) } }
+    // Keep bodies out of each other.
+    for k in 1..g.act.len() {
+        if !g.act[k].up() { continue }
+        for j in 0..k {
+            if !g.act[j].up() { continue }
+            let d = g.act[k].p.sub(g.act[j].p)
+            let l = d.len2()
+            let need = g.act[k].radius() + g.act[j].radius() + 0.04
+            if l > need || l < 0.001 { continue }
+            let n = d.mul(1.0 / l)
+            if j == 0 { if g.act[0].st != St.Vault && g.act[0].st != St.Dodge { g.act[k].p = g.act[k].p.add(n.mul(need - l)) } }
+            else { g.act[k].p = g.act[k].p.add(n.mul((need - l) * 0.5)); g.act[j].p = g.act[j].p.sub(n.mul((need - l) * 0.5)) }
+        }
+    }
+}
+
+fn Game.step_foe(mut g: Game, k: u64) {
+    let dt = g.dt
+    let me = g.act[0]
+    let a = g.act[k]
+    a.t += dt
+    a.cd -= dt
+    a.inv -= dt
+    a.think -= dt
+    if a.stag > 0.0 && a.st == St.Free && g.time - a.seen > 1.6 { a.stag = fmax(a.stag - dt * 16.0, 0.0) }
+    if (a.kind == K_DUELIST || a.kind == K_MAITRE) && g.time - a.seen > 2.4 { a.guard = fmin(a.guard + dt * 2.4, if a.kind == K_MAITRE { 6.0 } else { 4.0 }) }
+    let to = me.p.sub(a.p)
+    let d = to.len2()
+    let u = to.unit2()
+    let live = me.st != St.Dead
+    match a.st {
+        St.Down => {
+            g.act[k] = a
+            let r = a.rag
+            if a.t > 1.25 && g.rags[r].speed(fmax(g.pdt, 0.001)) < 0.7 || a.t > 3.4 { g.act[k].struck = false; g.rise(k); g.act[k].cd = 0.7 }
+            return
+        }
+        St.Rise => { a.v = V3 {}; if a.t > 0.52 { a.start(St.Free, V_NONE, 0.14) } }
+        St.Dazed => {
+            a.v = a.v.mul(1.0 - ease(7.0, dt))
+            if a.t > (if a.kind == K_MAITRE { 3.0 } else { 2.7 }) { a.start(St.Free, V_NONE, 0.2); a.stag = 0.0; if a.kind == K_DUELIST { a.guard = 3.0 } }
+        }
+        St.Hit => { a.v = a.v.mul(1.0 - ease(7.0, dt)); if a.t > 0.34 { a.start(St.Free, V_NONE, 0.12) } }
+        St.Held => {
+            a.v = V3 {}
+            if me.st != St.Act { a.start(St.Dazed, V_DAZED, 0.1) }
+            else {
+                // Glued to the choreography.
+                let spot = me.p.add(dir(me.yaw).mul((if me.act == V_FIN_SHOT { 0.80 } else if me.act == V_FIN_SLAM || me.act == V_THROW { 0.62 } else { 0.86 }) * a.scale))
+                a.p = a.p.lerp(spot, ease(18.0, dt)).flat()
+            }
+        }
+        St.Act => {
+            if a.plan >= 2 {
+                let was = a.tell
+                a.tell -= dt * 1.0
+                // Track until commitment.
+                if a.tell > 0.14 { a.yaw = turn_max(a.yaw, u.heading(), dt * (if a.plan == 3 { 7.0 } else { 6.0 })) }
+                if was > 0.42 && a.tell <= 0.42 && d < 4.0 { g.ring(a.p, 0.5, 2.0, v3(4.0, 0.7, 0.4), 0.30) }
+                let reach: f32 = match a.plan { 3 => 5.4, 4 => 2.6, 5 => 1.8, 6 => 0.0, _ => 2.3 }
+                let stand = 0.95 * a.scale
+                if was > 0.12 && a.tell <= 0.12 && d > stand && a.plan != 6 { a.warp(a.p.add(dir(a.yaw).mul(clamp(d - stand, 0.0, reach))), if a.plan == 3 { 0.15 } else { 0.13 }); g.play(S_SWISH, a.p, 0.6, 0.8) }
+                if a.tell <= 0.0 && !a.struck {
+                    a.struck = true
+                    g.act[k] = a
+                    g.land_blow(k)
+                    a = g.act[k]
+                }
+            }
+            if a.wd > 0.0 && a.wt < a.wd {
+                a.wt = fmin(a.wt + dt, a.wd)
+                a.v = a.wa.lerp(a.wb, a.wt / a.wd).sub(a.p).mul(1.0 / fmax(dt, 0.0005))
+                if a.v.len2() > 34.0 { a.v = a.v.unit2().mul(34.0) }
+            } else { a.v = a.v.mul(1.0 - ease(12.0, dt)) }
+            if a.act == V_NONE {
+                a.st = St.Free
+                a.plan = 0
+                a.tell = 0.0
+                if a.combo > 0 && live { a.combo -= 1; g.act[k] = a; g.swing(k, if a.combo == 1 { V_SWING_B } else { V_SWING_C }, 2, if a.phase == 2 { 0.50 } else { 0.42 }); a = g.act[k] }
+                else { a.cd = g.rng.range(0.7, 1.5) * (if a.phase == 2 { 0.6 } else { 1.0 }) }
+            }
+        }
+        _ => {
+            g.act[k] = a
+            if live { g.brain(k, d, u) } else { g.act[k].v = a.v.mul(1.0 - ease(6.0, dt)); g.act[k].aimw = fmax(a.aimw - dt * 2.0, 0.2) }
+            a = g.act[k]
+        }
+    }
+    let r = g.solids.slide_to(a.p, a.p.add(a.v.mul(dt)), a.radius())
+    if r.hit {
+        let vn = a.v.dot(r.n)
+        // Slammed into something solid: that hurts too.
+        if a.st == St.Hit && vn < -3.6 && !a.struck { a.struck = true; a.stag += 26.0; g.play(S_BODY, a.p, 0.8, 0.9) }
+        if vn < 0.0 { a.v = a.v.sub(r.n.mul(vn)) }
+        if a.st == St.Free && a.think <= 0.0 { a.side = 0.0 - a.side; a.think = 0.6 }
+    }
+    a.p = r.at.flat()
+    // Nobody may be left where the fight cannot reach them.
+    if g.nav.metres(a.p) > 900.0 && !g.nav_dirty { a.lost += dt; if a.lost > 2.5 { a.p = g.nav.rescue(a.p); a.gait.planted = false; a.tails.on = false; a.lost = 0.0 } } else { a.lost = 0.0 }
+    g.act[k] = a
+}
+
+fn Game.brain(mut g: Game, k: u64, d: f32, u: V3) {
+    let dt = g.dt
+    let a = g.act[k]
+    let sees = d < 24.0 && g.solids.sees(v3(a.p.x, 1.3, a.p.z), v3(g.act[0].p.x, 1.3, g.act[0].p.z))
+    if !a.awake {
+        a.aimw = 0.0
+        a.v = V3 {}
+        if sees && d < 7.5 || g.act[0].seen > 0.0 && d < 13.0 { a.awake = true; a.cd = g.rng.range(0.5, 1.1); g.play(S_TELL, a.p, 0.5, 0.8) }
+        g.act[k] = a
+        return
+    }
+    a.aimw += (1.0 - a.aimw) * ease(8.0, dt)
+    a.aim = u
+    let blind = g.dark > 0.0 && a.kind != K_MAITRE
+    let gun = is_gun(a.arm)
+    let max: u32 = g.opt.level + 2 + (if g.flow.rank >= 3 { 1 } else { 0 })
+    // ── finishing what was started ──
+    if a.plan == 1 {
+        a.tell -= dt
+        a.yaw = turn_max(a.yaw, u.heading(), dt * 9.0)
+        if a.tell <= 0.0 && a.burst > 0 {
+            a.reload -= dt
+            if a.reload <= 0.0 {
+                let arm = arm_of(a.arm)
+                let lock = dir(a.yaw)
+                a.burst -= 1
+                a.reload = if a.kind == K_RUNNER { 0.085 } else { 0.20 }
+                g.act[k] = a
+                g.fire(k, lock, match a.arm { A_VERDICT => 0.55, A_HORNET => 0.62, _ => 0.62 }, [13.0_f32, 17.0, 21.0][g.opt.level.to_u64()])
+                a = g.act[k]
+                let _ = arm
+                if a.burst == 0 { a.plan = 0; a.cd = g.rng.range(1.1, 2.3) }
+            }
+        }
+        if !sees && a.tell > 0.1 { a.plan = 0; a.tell = 0.0; a.burst = 0; a.cd = 0.3 }
+    }
+    // ── choosing ──
+    if a.plan == 0 && a.cd <= 0.0 && sees && !blind && g.busy_foes() < max {
+        if a.kind == K_MAITRE { g.act[k] = a; g.host_picks(k, d); a = g.act[k]; if a.st != St.Free { return } }
+        else if gun && d < 14.0 {
+            a.plan = 1
+            a.tell = if a.kind == K_RUNNER { 0.42 } else if a.arm == A_VERDICT { 0.66 } else { 0.56 }
+            if g.opt.level == 0 { a.tell = a.tell * 1.3 }
+            a.burst = match a.arm { A_HORNET => 7, A_VERDICT => 1, A_LANCER => 3, _ => 2 }
+            a.reload = 0.0
+            g.act[k] = a
+            tell_mark(mut g, k, a.arm == A_VERDICT)
+            a = g.act[k]
+        } else if !gun {
+            let r: f32 = match a.kind { K_DUELIST => 4.6, K_WARDEN => 3.0, _ => 2.7 }
+            if d < r {
+                g.act[k] = a
+                match a.kind {
+                    K_DUELIST => { if d > 2.2 { g.swing(k, V_LUNGE, 3, 1.0) } else { g.act[k].combo = 1; g.swing(k, V_SWING_A, 2, 0.30) } }
+                    K_WARDEN => g.swing(k, V_BASH, 4, 0.85)
+                    _ => { if a.arm == A_BATON { g.swing(k, V_SWING_A, 2, 0.24) } else { g.swing(k, V_CROSS, 2, 0.17) } }
+                }
+                return
+            }
+        }
+    }
+    // ── footwork ──
+    let speed: f32 = match a.kind { K_RUNNER => 5.4, K_DUELIST => 4.6, K_WARDEN => 2.3, K_MAITRE => 3.4 + a.phase.to_f32() * 0.5, _ => 3.5 }
+    if blind { speed = speed * 0.45 }
+    if a.plan == 1 { speed = if a.kind == K_RUNNER { speed * 0.62 } else { 0.0 } }
+    if a.think <= 0.0 { a.think = g.rng.range(0.8, 2.0); if g.rng.chance(0.4) { a.side = 0.0 - a.side } }
+    // Gunmen who lost the gun close in with their fists.
+    let want = if a.arm == A_NONE && (a.kind == K_RUNNER || a.kind == K_ENFORCER) { 1.4 } else { a.want }
+    // Melee without a turn hovers just outside reach.
+    if !gun && a.cd > 0.35 { want = fmax(want, 3.0) }
+    let go = V3 {}
+    if !sees || d > want + 1.2 { go = g.nav.steer(a.p, -1, a.side, g.solids) }
+    else if d < want - 1.4 { go = g.nav.steer(a.p, 1, a.side, g.solids); if go.len2() < 0.1 { go = v3(u.z * a.side, 0.0, 0.0 - u.x * a.side) } }
+    else { go = v3(u.z * a.side, 0.0, 0.0 - u.x * a.side); speed = speed * (if gun { 0.55 } else { 0.42 }) }
+    // Spread out.
+    for j in 1..g.act.len() {
+        if j == k || !g.act[j].up() { continue }
+        let q = a.p.sub(g.act[j].p)
+        let l = q.len2()
+        if l < 1.9 && l > 0.01 { go = go.add(q.mul(0.8 / l * (1.0 - l / 1.9))) }
+    }
+    if go.len2() > 1.0 { go = go.unit2() }
+    a.v = a.v.lerp(go.mul(speed), ease(9.0, dt))
+    if a.plan != 1 { a.yaw = turn(a.yaw, if sees || d < 4.0 { u.heading() } else { a.v.heading() }, ease(9.0, dt)) }
+    a.tint.glow = 1.0
+    g.act[k] = a
+}
+
+/// Resolve an enemy melee hit.
+fn Game.land_blow(mut g: Game, k: u64) {
+    let a = g.act[k]
+    let me = g.act[0]
+    let to = me.p.sub(a.p)
+    let d = to.len2()
+    let u = to.unit2()
+    let face = dir(a.yaw)
+    if a.plan == 6 { g.blade_fan(k); return }
+    if a.plan == 5 && a.phase >= 1 { g.blade_wave(k, face) }
+    let reach: f32 = match a.plan { 3 => 2.05, 4 => 1.75, 5 => 2.7, _ => if a.arm == A_NONE { 1.5 } else { 1.95 } }
+    let arc: f32 = match a.plan { 5 => -1.1, 3 => 0.72, _ => 0.25 }
+    let blade = a.arm == A_RAPIER
+    if a.plan == 4 { g.scuff(a.p.add(face.mul(0.5)), face.mul(2.0), 0.7) }
+    if d > reach || u.dot(face) < arc { if d < 3.0 && me.st == St.Dodge { g.slip() }; return }
+    if me.inv > 0.0 || me.st == St.Dodge && me.t < 0.30 || me.st == St.Dive || me.st == St.Slide && a.plan != 5 && a.plan != 4 { g.slip(); return }
+    let dmg: f32 = match a.plan { 3 => 26.0, 4 => 22.0, 5 => 22.0, _ => if a.arm == A_NONE { 9.0 } else if a.arm == A_BATON { 14.0 } else { 16.0 } }
+    if g.harm(0, Hurt { dmg, stag: 0.0, d: face, knock: if a.plan == 4 { 6.5 } else { 3.0 }, tag: 0, mine: false }) { g.play(if blade { S_BLADE } else { S_PUNCH }, me.p, 1.0, 0.9) }
+}
+fn Game.slip(mut g: Game) { if g.air_tag <= 0.0 { g.air_tag = 0.8; g.perfect() } }
+
+// ── The Maître ──────────────────────────────────────────────────────────────────────────────────────
+fn Game.host_picks(mut g: Game, k: u64, d: f32) {
+    let a = g.act[k]
+    let p = a.phase
+    let r = g.rng.f()
+    if d > 5.6 {
+        if p >= 1 && r < 0.6 { g.swing(k, V_FAN, 6, 0.9) } else if d < 7.4 { g.swing(k, V_LUNGE, 3, 1.0) } else { g.swing(k, V_FAN, 6, 0.85) }
+    } else if d > 2.6 {
+        if r < 0.55 { g.swing(k, V_LUNGE, 3, if p == 2 { 1.15 } else { 1.0 }) } else if r < 0.80 && p >= 1 { g.swing(k, V_WHIRL, 5, 0.95) } else { g.act[k].combo = 2; g.swing(k, V_SWING_A, 2, 0.30) }
+    } else if r < 0.36 { g.swing(k, V_WHIRL, 5, 1.0) } else { g.act[k].combo = 2; g.swing(k, V_SWING_A, 2, 0.32) }
+}
+fn Game.blade_fan(mut g: Game, k: u64) {
+    let a = g.act[k]
+    let n: u32 = if a.phase == 2 { 9 } else { 7 }
+    let at = v3(a.p.x, 1.22, a.p.z)
+    g.play(S_BLADE, a.p, 0.9, 1.4)
+    for i in 0..n {
+        let s = (i.to_f32() / (n - 1).to_f32() - 0.5) * 1.5
+        let d = dir(a.yaw + s)
+        g.shots.push(Shot { p: at.add(d.mul(0.4)), d, speed: 12.5, life: 1.6, dmg: 12.0, stag: 0.0, knock: 1.0, mine: false, tint: rgb(1.0, 0.72, 0.35), from: at, y0: 1.22, blade: true, arm: A_RAPIER })
+    }
+}
+fn Game.blade_wave(mut g: Game, k: u64, face: V3) {
+    let a = g.act[k]
+    let at = v3(a.p.x, 1.22, a.p.z)
+    for i in 0..5 {
+        let s = (i.to_f32() - 2.0) * 0.10
+        let d = face.yaw(s)
+        g.shots.push(Shot { p: at.add(d.mul(0.6)), d, speed: 10.0, life: 1.3, dmg: 14.0, stag: 0.0, knock: 2.0, mine: false, tint: rgb(1.0, 0.2, 0.25), from: at, y0: 0.9, blade: true, arm: A_RAPIER })
+    }
+}
+/// Phase changes: the lights go, he goes with them, and company arrives.
+pub fn Game.step_host(mut g: Game) {
+    let k = g.story.boss
+    if k == 0 { return }
+    let a = g.act[k]
+    if !a.alive() { return }
+    let f = a.hp / a.max
+    let want: u32 = if f < 0.34 { 2 } else if f < 0.67 { 1 } else { 0 }
+    if want > a.phase && (a.st == St.Free || a.st == St.Act || a.st == St.Hit) {
+        g.act[k].phase = want
+        g.act[k].start(St.Free, V_NONE, 0.1)
+        g.act[k].tell = 0.0
+        g.act[k].plan = 0
+        g.act[k].combo = 0
+        g.act[k].cd = 1.6
+        g.act[k].guard = 6.0
+        g.act[k].stag = 0.0
+        g.act[k].inv = 1.0
+        g.dark = if want == 1 { 5.0 } else { 3.5 }
+        g.play(S_POWER, a.p, 1.0, 0.8)
+        g.smoke_out(a.p)
+        // He is always somewhere behind you.
+        let me = g.act[0]
+        let best = a.p
+        for i in 0..14 {
+            let q = me.p.sub(me.aim.yaw((i.to_f32() - 7.0) * 0.2).mul(5.5))
+            if q.x > 17.0 && q.x < 43.0 && q.z > 13.4 && q.z < 29.0 && !g.solids.push_out(v3(q.x, 0.1, q.z), 0.6, false).hit { best = q; break }
+        }
+        g.act[k].p = best.flat()
+        g.act[k].gait.planted = false
+        g.act[k].tails.on = false
+        g.smoke_out(best)
+        g.tell_ui(U_LINE, 4.0 + want.to_f32(), 3.0, 0.0)
+        if want == 1 { let _ = g.spawn(K_DUELIST, A_RAPIER, 18.0, 18.0, true); let _ = g.spawn(K_ENFORCER, A_KITE, 43.0, 24.0, true) }
+        else { let _ = g.spawn(K_RUNNER, A_HORNET, 43.0, 15.0, true); let _ = g.spawn(K_RUNNER, A_HORNET, 18.0, 28.0, true) }
+    }
+}
+fn Game.smoke_out(mut g: Game, p: V3) { for _ in 0..18 { g.smoke(v3(p.x, g.vis.range(0.2, 1.8), p.z), V3 {}, 0.55, 0.10, 0.55, g.vis.range(0.5, 1.1)) } }

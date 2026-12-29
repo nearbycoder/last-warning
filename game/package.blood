@@ -1,0 +1,10 @@
+/// Last Warning: The Velvet Room. Compiles to dist/game.wasm.
+Package {
+    name: "game"
+    src: "."
+    entry: "lw.root"
+    deps: [Dep { name: "engine" }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["lw_*"] }
+}

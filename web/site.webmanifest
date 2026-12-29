@@ -1,0 +1,16 @@
+{
+  "name": "Last Warning",
+  "short_name": "Last Warning",
+  "description": "A neo-noir action game in your browser.",
+  "start_url": "play/",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#060508",
+  "theme_color": "#060508",
+  "icons": [
+    { "src": "icon.svg", "type": "image/svg+xml", "sizes": "any" },
+    { "src": "media/icon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "media/icon-512.png", "type": "image/png", "sizes": "512x512" }
+  ]
+}

@@ -1,0 +1,193 @@
+/// Sprites and small rigid debris.
+namespace lw
+
+pub const S_SPARK: f32 = 0.0
+pub const S_SMOKE: f32 = 1.0
+pub const S_GLOW: f32 = 2.0
+pub const S_DROP: f32 = 3.0
+pub const S_RING: f32 = 4.0
+/// Muzzle flame lying along `v`; the whole part of `a` picks its shape (see F_ below).
+pub const S_FLASH: f32 = 5.0
+pub const S_TRACER: f32 = 6.0
+/// Even line along `v`: arcs, rain.
+pub const S_ARC: f32 = 7.0
+/// Low, flat smoke that hugs the floor.
+pub const S_DUST: f32 = 8.0
+pub const S_SHADE: f32 = 9.0
+/// An attack about to land. Drawn last, over everything.
+pub const S_WARN: f32 = 10.0
+/// Blade path. `v` is yaw, tilt and signed sweep in radians.
+pub const S_SLASH: f32 = 11.0
+/// Flat signature. `v` is style (0 perfect dodge, 1 counter, 2 finisher), yaw, unused.
+pub const S_SIGN: f32 = 12.0
+pub const S_BULLET: f32 = 13.0
+pub const S_LASER: f32 = 14.0
+pub const S_SPLASH: f32 = 15.0
+/// Smoke that obeys the gore setting.
+pub const S_MIST: f32 = 16.0
+pub const S_BEAD: f32 = 17.0
+pub const S_TRAIL: f32 = 18.0
+pub const S_GLINT: f32 = 19.0
+
+/// Flash shapes, one per class of gun.
+pub const F_PISTOL: f32 = 0.0
+pub const F_HAND_CANNON: f32 = 1.0
+pub const F_PRONGS: f32 = 2.0
+pub const F_CONE: f32 = 3.0
+pub const F_CROSS: f32 = 4.0
+pub const F_HOOPS: f32 = 5.0
+
+@derive(Copy)
+pub struct Particle {
+    pub p: V3
+    pub v: V3 = V3 {}
+    pub life: f32
+    pub max: f32
+    pub size: f32
+    pub grow: f32 = 0.0
+    pub drag: f32 = 0.0
+    pub fall: f32 = 0.0
+    pub c: V3
+    pub a: f32 = 1.0
+    pub kind: f32
+    pub bounce: bool = false
+    /// Smoke only: light of its own, fading as it cools.
+    pub heat: f32 = 0.0
+    /// Set on emission; keeps a particle's look its own while its neighbours come and go.
+    pub seed: f32 = 0.0
+}
+/// Shapes whose `v` describes them instead of moving them.
+fn Particle.fixed(p: Particle) -> bool { p.kind == S_FLASH || p.kind == S_ARC || p.kind == S_SLASH || p.kind == S_SIGN || p.kind == S_TRAIL || p.kind == S_SPLASH }
+fn Particle.soft(p: Particle) -> bool { p.kind == S_SMOKE || p.kind == S_DUST || p.kind == S_MIST }
+
+@derive(Copy)
+pub struct Debris {
+    pub mesh: u32
+    pub p: V3
+    pub v: V3
+    pub rot: V3
+    pub spin: V3
+    pub k: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub tint: Tint
+    pub rad: f32 = 0.05
+    pub rest: bool = false
+    pub mat: f32 = 0.0
+    pub age: f32 = 0.0
+    pub hits: u32 = 0
+}
+
+pub struct Fx {
+    pub ps: Vec<Particle>
+    pub ds: Vec<Debris>
+    pub dnext: u64
+    pub decals: Vec<Decal>
+    pub cnext: u64
+    pub born: u32
+}
+pub fn Fx.new() -> Fx { Fx { ps: [], ds: [], dnext: 0, decals: [], cnext: 0, born: 0 } }
+
+pub fn Fx.emit(mut f: Fx, p: Particle) {
+    f.born = (f.born + 1) % 4096
+    if f.ps.len() < 4000 { f.ps.push(Particle { seed: (f.born.to_f32() * 0.6180340).fract() * 0.98 + 0.01, ..p }) }
+}
+pub fn Fx.drop(mut f: Fx, d: Debris) {
+    if f.ds.len() < 900 { f.ds.push(d) } else { f.ds[f.dnext] = d; f.dnext = (f.dnext + 1) % 900 }
+}
+pub fn Fx.stain(mut f: Fx, d: Decal) {
+    if f.decals.len() < 420 { f.decals.push(d) } else { f.decals[f.cnext] = d; f.cnext = (f.cnext + 1) % 420 }
+}
+
+/// Returns how many debris pieces struck the floor hard this step (for sound).
+/// `quick` ages flashes, glows and signatures, which must keep moving even while time is held.
+pub fn Fx.step(mut f: Fx, dt: f32, quick: f32, w: Solids) -> u32 {
+    let i: u64 = 0
+    while i < f.ps.len() {
+        let p = f.ps[i]
+        p.life -= if p.kind == S_FLASH || p.kind == S_GLOW || p.kind == S_SIGN || p.kind == S_WARN || p.kind == S_TRAIL || p.kind == S_SLASH || p.kind == S_GLINT { quick } else { dt }
+        if p.life <= 0.0 {
+            let last = f.ps.len() - 1
+            f.ps[i] = f.ps[last]
+            f.ps.truncate(last)
+            continue
+        }
+        p.size += p.grow * dt
+        if p.fixed() { f.ps[i] = p; i += 1; continue }
+        p.v = p.v.mul(1.0 - ease(p.drag, dt))
+        p.v.y -= p.fall * dt
+        p.p = p.p.add(p.v.mul(dt))
+        // Puffs spread quickly, then slow down.
+        if p.soft() { p.grow = p.grow * (1.0 - ease(1.8, dt)) }
+        if p.p.y < 0.02 && p.fall > 0.0 {
+            p.p.y = 0.02
+            if p.bounce && p.v.y < -0.6 { p.v = v3(p.v.x * 0.55, p.v.y * -0.38, p.v.z * 0.55) }
+            else { p.v = V3 {}; if p.kind == S_DROP || p.kind == S_BEAD { p.life = 0.0001 } }
+        }
+        f.ps[i] = p
+        i += 1
+    }
+    let hits: u32 = 0
+    for k in 0..f.ds.len() {
+        if f.ds[k].rest { continue }
+        let d = f.ds[k]
+        d.age += dt
+        d.v.y -= 14.0 * dt
+        d.p = d.p.add(d.v.mul(dt))
+        d.rot = d.rot.add(d.spin.mul(dt))
+        let r = w.push_out(d.p, d.rad, true)
+        if r.hit {
+            d.p.x = r.at.x
+            d.p.z = r.at.z
+            let vn = d.v.dot(r.n)
+            if vn < 0.0 { d.v = d.v.sub(r.n.mul(vn * 1.45)) }
+        }
+        if d.p.y < d.rad {
+            d.p.y = d.rad
+            if d.v.y < -1.3 {
+                if d.hits == 0 { hits += 1 }
+                d.hits += 1
+                d.v = v3(d.v.x * 0.62, d.v.y * -0.34, d.v.z * 0.62)
+                d.spin = d.spin.mul(0.6)
+            } else {
+                let k2 = 1.0 - ease(7.0, dt)
+                d.v = v3(d.v.x * k2, 0.0, d.v.z * k2)
+                d.spin = d.spin.mul(1.0 - ease(9.0, dt))
+                // Lie flat.
+                let flat = (d.rot.x / std.f32.PI + 0.5).floor() * std.f32.PI
+                let flz = (d.rot.z / std.f32.PI + 0.5).floor() * std.f32.PI
+                d.rot.x += (flat - d.rot.x) * ease(14.0, dt)
+                d.rot.z += (flz - d.rot.z) * ease(14.0, dt)
+                if d.v.len2() < 0.06 && d.age > 0.7 { d.rest = true }
+            }
+        }
+        f.ds[k] = d
+    }
+    for k in 0..f.decals.len() { f.decals[k].age += dt }
+    hits
+}
+
+/// Everything but tells: debris, then soft things, then light. `calm` (0..1) turns bright bursts down.
+pub fn Fx.draw(f: Fx, mut out: Frame, calm: f32) {
+    for d in f.ds {
+        let r = euler(d.rot.x, d.rot.y, d.rot.z)
+        out.put(Inst { mesh: d.mesh, m: r.scale(d.k.x, d.k.y, d.k.z).at(d.p), tint: d.tint, mat: d.mat })
+        // Brass and glass wink as they turn through the light.
+        if d.rest || d.age > 1.6 || !(d.mesh == M_CASING || d.mesh == M_SHARD || d.mesh == M_SHARD + 1) { continue }
+        let g = (if d.mesh == M_CASING { r.z } else { r.y }).dot(v3(0.36, 0.80, 0.48)).abs()
+        let w = ramp(0.93, 1.0, g) * (1.0 - d.age * 0.6)
+        if w > 0.02 { out.sprite(Sprite { p: d.p, size: 0.045 + 0.075 * w, c: v3(d.tint.r, d.tint.g, d.tint.b).mul(4.5 * w).add(v3(w, w, w)), a: 1.0, v: V3 {}, kind: S_GLINT }) }
+    }
+    for p in f.ps {
+        if !p.soft() { continue }
+        let t = p.life / p.max
+        out.sprite(Sprite { p: p.p, size: p.size, c: p.c, a: p.a * sat((1.0 - t) * 12.0) * std.f32.sqrt(t), v: v3(1.0 - t, p.heat * t * t * t, 1.6), kind: p.kind + p.seed })
+    }
+    for p in f.ps {
+        if p.soft() || p.kind == S_WARN { continue }
+        let t = p.life / p.max
+        let k: f32 = if p.kind == S_FLASH || p.kind == S_GLOW || p.kind == S_SIGN { mix(0.22, 1.0, calm) } else { 1.0 }
+        out.sprite(Sprite { p: p.p, size: p.size, c: p.c.mul(k), a: if p.kind == S_FLASH { p.a + t * 0.98 } else { p.a * t }, v: p.v, kind: p.kind + p.seed })
+    }
+}
+pub fn Fx.tells(f: Fx, mut out: Frame) {
+    for p in f.ps { if p.kind == S_WARN { out.sprite(Sprite { p: p.p, size: p.size, c: p.c, a: p.life / p.max, v: V3 {}, kind: p.kind }) } }
+}

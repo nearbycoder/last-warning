@@ -1,0 +1,151 @@
+/// Thirteen-point verlet ragdolls. They start from whatever pose the animation was in, take impulses, collide
+/// with the level, and settle into a frozen pose that costs nothing.
+namespace lw
+
+pub const RAG_N: u64 = 13
+
+@derive(Copy)
+pub struct Rag {
+    pub p: [V3; 13]
+    pub q: [V3; 13]
+    pub still: f32 = 0.0
+    pub age: f32 = 0.0
+    pub asleep: bool = false
+    pub k: f32 = 1.0
+    pub thud: f32 = 0.0
+}
+
+const LINKS: [[f32; 3]; 20] = [
+    [0.0, 1.0, 0.50], [1.0, 2.0, 0.27], [1.0, 3.0, 0.20], [1.0, 6.0, 0.20], [3.0, 6.0, 0.40], [0.0, 3.0, 0.54], [0.0, 6.0, 0.54],
+    [3.0, 4.0, 0.30], [4.0, 5.0, 0.27], [6.0, 7.0, 0.30], [7.0, 8.0, 0.27], [0.0, 9.0, 0.45], [9.0, 10.0, 0.416], [0.0, 11.0, 0.45],
+    [11.0, 12.0, 0.416], [2.0, 3.0, 0.34], [2.0, 6.0, 0.34], [9.0, 11.0, -0.20], [10.0, 12.0, -0.18], [0.0, 2.0, -0.62]
+]
+
+pub fn Rag.from(b: Body, vel: V3, k: f32, dt: f32) -> Rag {
+    let pick: [u64; 13] = [skel.HIPS, skel.HEAD, skel.HEAD, skel.ARM_L, skel.FORE_L, skel.HAND_L, skel.ARM_R, skel.FORE_R, skel.HAND_R, skel.SHIN_L, skel.FOOT_L, skel.SHIN_R, skel.FOOT_R]
+    let r = Rag { p: [V3 {}; 13], q: [V3 {}; 13], k }
+    for i in 0..13 { r.p[i] = b.j[pick[i]] }
+    let up = b.m[skel.CHEST].y.unit()
+    r.p[1] = b.j[skel.ARM_L].add(b.j[skel.ARM_R]).mul(0.5)
+    r.p[2] = b.j[skel.HEAD].add(up.mul(0.20 * k))
+    for i in 0..13 { r.q[i] = r.p[i].sub(vel.mul(dt)) }
+    r
+}
+/// Push one point; the body follows.
+pub fn Rag.kick(mut r: Rag, i: u64, dv: V3, dt: f32) {
+    r.q[i] = r.q[i].sub(dv.mul(dt))
+    r.asleep = false
+    r.still = 0.0
+}
+pub fn Rag.kick_all(mut r: Rag, dv: V3, dt: f32) { for i in 0..13 { r.kick(i, dv, dt) } }
+
+pub fn Rag.speed(r: Rag, dt: f32) -> f32 {
+    let s: f32 = 0.0
+    for i in 0..13 { s += r.p[i].sub(r.q[i]).len() }
+    s / (13.0 * fmax(dt, 0.0001))
+}
+
+/// Integrate. `old_dt` rescales stored velocity so slow motion does not change the fall.
+pub fn Rag.step(mut r: Rag, dt: f32, old_dt: f32, w: Solids) {
+    if r.asleep { return }
+    r.age += dt
+    let ratio = if old_dt > 0.00001 { dt / old_dt } else { 1.0 }
+    let damp = 1.0 - ease(0.6, dt)
+    for i in 0..13 {
+        let mv = r.p[i].sub(r.q[i]).mul(ratio * damp)
+        r.q[i] = r.p[i]
+        r.p[i] = r.p[i].add(mv).add(v3(0.0, -15.0 * dt * dt, 0.0))
+    }
+    for _ in 0..5 {
+        for l in LINKS {
+            let a = l[0].to_u64()
+            let b = l[1].to_u64()
+            let want = l[2].abs() * r.k
+            let d = r.p[b].sub(r.p[a])
+            let n = d.len()
+            // Negative rest lengths are one-sided: they only stop points from collapsing together.
+            if l[2] < 0.0 && n > want { continue }
+            if n < 0.0001 { continue }
+            let c = d.mul((n - want) / n * 0.5)
+            r.p[a] = r.p[a].add(c)
+            r.p[b] = r.p[b].sub(c)
+        }
+        for i in 0..13 {
+            let rad = (if i < 2 { 0.12 } else if i == 2 { 0.11 } else { 0.055 }) * r.k
+            if r.p[i].y < rad {
+                let vy = r.q[i].y - r.p[i].y
+                if vy > r.thud { r.thud = vy }
+                r.p[i].y = rad
+                // Floor friction.
+                r.q[i].x = mix(r.q[i].x, r.p[i].x, 0.20)
+                r.q[i].z = mix(r.q[i].z, r.p[i].z, 0.20)
+            }
+        }
+    }
+    for i in 0..13 {
+        let fix = w.push_out(r.p[i], 0.07, true)
+        if fix.hit {
+            r.p[i].x = fix.at.x
+            r.p[i].z = fix.at.z
+            r.q[i].x = mix(r.q[i].x, r.p[i].x, 0.3)
+            r.q[i].z = mix(r.q[i].z, r.p[i].z, 0.3)
+        }
+    }
+    if r.speed(dt) < 0.16 { r.still += dt } else { r.still = 0.0 }
+    if (r.still > 0.5 && r.age > 1.0) || r.age > 7.0 { r.asleep = true }
+}
+
+/// Turn points back into a skinned body.
+pub fn Rag.body(r: Rag, rig: Rig) -> Body {
+    let b = Body.zero()
+    let k = r.k
+    // Left shoulder is +X.
+    let up = r.p[1].sub(r.p[0]).unit()
+    let x = r.p[3].sub(r.p[6]).unit()
+    let zz = x.cross(up).unit()
+    let rot = Mat { x: up.cross(zz).unit(), y: up, z: zz }
+    let hips = r.p[0]
+    b.m[skel.HIPS] = rescale(rot, k, skel.HIPS, hips)
+    b.m[skel.SPINE] = rescale(rot, k, skel.SPINE, hips.add(up.mul(0.12 * k)))
+    b.m[skel.CHEST] = rescale(rot, k, skel.CHEST, hips.add(up.mul(0.30 * k)))
+    let neck = r.p[1].add(up.mul(0.06 * k))
+    let hu = r.p[2].sub(neck).unit()
+    let hz = x.cross(hu).unit()
+    b.m[skel.HEAD] = rescale(Mat { x: hu.cross(hz).unit(), y: hu, z: hz }, k, skel.HEAD, neck)
+    b.j[skel.HIPS] = hips
+    b.j[skel.CHEST] = r.p[1]
+    b.j[skel.HEAD] = neck
+    let back = zz.mul(-1.0)
+    let arms: [[u64; 4]; 2] = [[3, 4, 5, skel.ARM_L], [6, 7, 8, skel.ARM_R]]
+    for a in arms {
+        let u = r.p[a[1]].sub(r.p[a[0]])
+        let f = r.p[a[2]].sub(r.p[a[1]])
+        b.m[a[3]] = rescale(rig.limb_bone(a[3], u, back, V3 {}), k, a[3], r.p[a[0]])
+        b.m[a[3] + 1] = rescale(rig.limb_bone(a[3] + 1, f, back, V3 {}), k, a[3] + 1, r.p[a[1]])
+        b.m[a[3] + 2] = rescale(rig.limb_bone(a[3] + 2, f, zz, V3 {}), k, a[3] + 2, r.p[a[2]])
+        b.j[a[3]] = r.p[a[0]]
+        b.j[a[3] + 1] = r.p[a[1]]
+        b.j[a[3] + 2] = r.p[a[2]]
+    }
+    let legs: [[u64; 3]; 2] = [[9, 10, skel.THIGH_L], [11, 12, skel.THIGH_R]]
+    for l in legs {
+        let hj = b.m[skel.HIPS].point(bone_joint(l[2]))
+        let t = r.p[l[0]].sub(hj)
+        let s = r.p[l[1]].sub(r.p[l[0]])
+        b.m[l[2]] = rescale(rig.limb_bone(l[2], t, zz, V3 {}), k, l[2], hj)
+        b.m[l[2] + 1] = rescale(rig.limb_bone(l[2] + 1, s, zz, V3 {}), k, l[2] + 1, r.p[l[0]])
+        let su = s.unit().mul(-1.0)
+        let fz = zz.lerp(su, -0.35).unit()
+        let fx = su.cross(fz).unit()
+        b.m[l[2] + 2] = rescale(Mat { x: fx, y: fz.cross(fx).unit(), z: fz }, k, l[2] + 2, r.p[l[1]])
+        b.j[l[2]] = hj
+        b.j[l[2] + 1] = r.p[l[0]]
+        b.j[l[2] + 2] = r.p[l[1]]
+    }
+    for t in 0..4 {
+        let bone = skel.TAIL_L + t
+        b.m[bone] = b.m[skel.HIPS]
+        b.j[bone] = b.m[skel.HIPS].point(bone_joint(bone))
+    }
+    b
+}

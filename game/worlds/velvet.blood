@@ -1,0 +1,412 @@
+/// The Velvet Room: a street door, a foyer, a dance hall, a glass lounge and a service corridor that loops
+/// back round. x runs east, z runs south toward the camera, one unit is a metre.
+namespace lw
+
+/// A run of 2 m wall panels between two points on a grid line. Panels face `face`.
+fn Game.walls(mut g: Game, x0: f32, z0: f32, x1: f32, z1: f32, mesh: u32, face: f32, tint: Tint) {
+    // Surface program for the shader: 14 is old brick, 13 is papered panelling.
+    let mat: f32 = if tint.r < 0.2 { 14.0 } else { 13.0 }
+    let a = v3(x0, 0.0, z0)
+    let b = v3(x1, 0.0, z1)
+    let n = (a.dist2(b) * 0.5 + 0.5).floor()
+    let d = b.sub(a).mul(1.0 / n)
+    for i in 0..n.to_u64() {
+        let c = a.add(d.mul(i.to_f32() + 0.5))
+        g.decor.push(Inst { mesh, m: place(c, face), tint, mat })
+    }
+    let c = a.lerp(b, 0.5)
+    let l = a.dist2(b) * 0.5
+    let along = (b.x - a.x).abs() > (b.z - a.z).abs()
+    g.fixed.push(Solid { c, hx: if along { l } else { 0.17 }, hz: if along { 0.17 } else { l }, top: 3.8, flags: F_WALK | F_SHOT })
+}
+/// The other face of a wall, or a facing over one: panels only, nothing solid.
+fn Game.facing(mut g: Game, x0: f32, z0: f32, x1: f32, z1: f32, mesh: u32, face: f32, tint: Tint) {
+    let a = v3(x0, 0.0, z0)
+    let b = v3(x1, 0.0, z1)
+    let n = (a.dist2(b) * 0.5 + 0.5).floor()
+    let d = b.sub(a).mul(1.0 / n)
+    for i in 0..n.to_u64() { g.decor.push(Inst { mesh, m: place(a.add(d.mul(i.to_f32() + 0.5)), face), tint, mat: if tint.r < 0.2 { 14.0 } else { 13.0 } }) }
+}
+/// Dressing: seen, never felt. It must not touch `g.props`, `g.fixed` or any random stream.
+fn Game.put(mut g: Game, mesh: u32, x: f32, y: f32, z: f32, yaw: f32) { g.decor.push(Inst { mesh, m: place(v3(x, y, z), yaw), tint: Tint {} }) }
+/// Stone round a pool, laid in lengths of about a metre.
+fn Game.edging(mut g: Game, x: f32, z: f32, w: f32, d: f32) {
+    let hp = std.f32.HALF_PI
+    for s in 0..4 {
+        let along_x = s < 2
+        let l = if along_x { w + 0.34 } else { d }
+        let n = (l + 0.5).floor()
+        for i in 0..n.to_u64() {
+            let t = (i.to_f32() + 0.5) * l / n
+            let p = if along_x { v3(x - 0.17 + t, 0.0, if s == 0 { z } else { z + d }) } else { v3(if s == 2 { x } else { x + w }, 0.0, z + t) }
+            g.decor.push(Inst { mesh: M_COPING, m: place(p, if s == 0 { 0.0 } else if s == 1 { std.f32.PI } else if s == 2 { hp } else { 0.0 - hp }).scale(l / n, 1.0, 1.0), tint: Tint {} })
+        }
+    }
+}
+/// Ceilings, upper walls and rigging. `present` leaves them out of the overhead view.
+fn Game.roof(mut g: Game) {
+    let pi = std.f32.PI
+    let hp = std.f32.HALF_PI
+    for i in 0..6 { for k in 0..6 { g.put(M_CEILING, 17.5 + i.to_f32() * 5.0, 5.90, 10.0 + k.to_f32() * 4.0, 0.0) } }
+    for i in 0..2 { for k in 0..6 { g.put(M_CEILING, 47.5 + i.to_f32() * 5.0, 3.80, 10.0 + k.to_f32() * 4.0, 0.0) } }
+    for i in 0..3 { for k in 0..2 { g.put(M_CEILING, 5.0 + i.to_f32() * 4.0, 3.80, 22.5 + k.to_f32() * 5.0, hp) } }
+    for i in 0..3 { for k in 0..3 { g.put(M_JOISTS, 5.0 + i.to_f32() * 4.0, 3.80, 10.0 + k.to_f32() * 4.0, 0.0) } }
+    for i in 0..15 {
+        let x = 16.0 + i.to_f32() * 2.0
+        g.put(M_FRIEZE, x, 3.80, 8.0, 0.0)
+        g.put(M_FRIEZE, x, 3.80, 32.0, pi)
+        // The camera's side of the hall has only a parapet; from inside it is closed like the rest.
+        g.decor.push(Inst { mesh: M_FRIEZE, m: place(v3(x, 1.06, 32.05), pi).scale(1.0, 1.31, 1.0), tint: Tint {} })
+    }
+    for i in 0..12 {
+        let z = 9.0 + i.to_f32() * 2.0
+        g.put(M_FRIEZE, 15.0, 3.80, z, hp)
+        g.put(M_FRIEZE, 45.0, 3.80, z, 0.0 - hp)
+        g.put(M_FRIEZE, 15.0, 3.80, z, 0.0 - hp)
+    }
+    for i in 0..5 { g.decor.push(Inst { mesh: M_FRIEZE, m: place(v3(46.0 + i.to_f32() * 2.0, 1.06, 32.05), pi).scale(1.0, 1.31, 1.0), tint: Tint {} }) }
+    for i in 0..6 { g.put(M_FRIEZE, 4.0 + i.to_f32() * 2.0, 3.80, 30.0, 0.0) }
+    for i in 0..6 { g.put(M_HANGER, 34.1 + i.to_f32() * 1.96, 4.56, 11.4, 0.0) }
+}
+fn Game.lamp(mut g: Game, l: Light, kind: u32, zone: u32) { g.lamps.push(Lamp { l, base: l.p, kind, zone, seed: g.lamps.len().to_f32() * 1.7 }) }
+fn spot(x: f32, y: f32, z: f32, tx: f32, tz: f32, r: f32, c: V3, wide: f32, fog: f32) -> Light {
+    let p = v3(x, y, z)
+    let o = wide.cos()
+    Light { p, r, c, spot: true, d: v3(tx, 0.0, tz).sub(p).unit(), outer: o, inner: mix(o, 1.0, 0.45), fog }
+}
+fn bulb(x: f32, y: f32, z: f32, r: f32, c: V3) -> Light { Light { p: v3(x, y, z), r, c, fog: 0.35 } }
+
+const CRIMSON: V3 = V3 { x: 1.0, y: 0.045, z: 0.10 }
+const AMBER: V3 = V3 { x: 1.0, y: 0.50, z: 0.17 }
+const ELECTRIC: V3 = V3 { x: 0.10, y: 0.34, z: 1.0 }
+const MAGENTA: V3 = V3 { x: 1.0, y: 0.08, z: 0.55 }
+const MOON: V3 = V3 { x: 0.34, y: 0.50, z: 0.86 }
+
+pub const GATE_STREET: u32 = 1
+pub const GATE_HALL: u32 = 2
+pub const GATE_SERVICE: u32 = 3
+
+fn Game.gate(mut g: Game, x: f32, z: f32, along_x: bool, tag: u32) {
+    let y: f32 = if along_x { 0.0 } else { 0.0 - std.f32.HALF_PI }
+    let d = v3(1.0, 0.0, 0.0).yaw(y)
+    let a = g.prop(M_DOOR, x - d.x, z - d.z, y)
+    let b = g.prop(M_DOOR, x + d.x, z + d.z, y + std.f32.PI)
+    g.props[a].tag = tag
+    g.props[b].tag = tag
+    g.props[b].ball = true
+}
+
+/// Table with bottles and seats around it.
+fn Game.setting(mut g: Game, x: f32, z: f32, seats: u32, turn0: f32) {
+    let _ = g.prop(M_TABLE, x, z, turn0)
+    for i in 0..seats {
+        let a = turn0 + i.to_f32() * std.f32.TAU / seats.to_f32()
+        let p = v3(x, 0.0, z).add(dir(a).mul(0.86))
+        let _ = g.prop(M_STOOL, p.x, p.z, a)
+    }
+    for i in 0..2 {
+        let q = v3(x, 0.0, z).add(dir(turn0 + 1.0 + i.to_f32() * 2.6).mul(0.2))
+        let b = g.prop(M_BOTTLE + g.vis.pick(3), q.x, q.z, 0.0)
+        g.props[b].y = 0.745
+    }
+}
+
+pub fn Game.build_velvet(mut g: Game) {
+    let brick = rgb(0.16, 0.15, 0.17)
+    let noir = rgb(0.30, 0.26, 0.28)
+    let wine = rgb(0.42, 0.10, 0.13)
+    let pi = std.f32.PI
+    let hp = std.f32.HALF_PI
+    // ── floors ──
+    g.floors.push(Floor { x: -2.0, z: 30.0, w: 24.0, d: 12.0, mat: 3.0, y: -0.02 })
+    g.floors.push(Floor { x: 3.0, z: 20.0, w: 12.0, d: 10.0, mat: 2.0 })
+    g.floors.push(Floor { x: 3.0, z: 8.0, w: 12.0, d: 12.0, mat: 4.0 })
+    g.floors.push(Floor { x: 15.0, z: 8.0, w: 30.0, d: 24.0, mat: 0.0 })
+    g.floors.push(Floor { x: 25.0, z: 15.0, w: 12.0, d: 10.0, mat: 1.0, y: 0.008 })
+    g.floors.push(Floor { x: 34.0, z: 8.0, w: 10.0, d: 4.4, mat: 5.0, y: 0.008 })
+    g.floors.push(Floor { x: 45.0, z: 8.0, w: 10.0, d: 24.0, mat: 4.0 })
+    // Water: a lit reflecting pool frames the dance floor, and two more lie in the lounge. Ankle deep, so only the eye notices.
+    let pool: [(f32, f32, f32, f32); 6] = [(23.3, 13.3, 15.4, 1.5), (23.3, 25.2, 15.4, 1.5), (23.3, 14.8, 1.5, 10.4), (37.2, 14.8, 1.5, 10.4), (46.4, 11.4, 3.6, 5.6), (46.4, 23.0, 3.6, 6.4)]
+    for q in pool { g.floors.push(Floor { x: q.0, z: q.1, w: q.2, d: q.3, mat: 6.0, y: 0.03 }) }
+    // ── street ──
+    g.walls(3.0, 30.0, 3.0, 40.0, M_BRICK, hp, brick)
+    g.walls(13.0, 30.0, 13.0, 40.0, M_BRICK, 0.0 - hp, brick)
+    g.walls(3.0, 30.0, 7.0, 30.0, M_WALL, 0.0, noir)
+    g.walls(9.0, 30.0, 15.0, 30.0, M_WALL, 0.0, noir)
+    g.fixed.push(Solid { c: v3(8.0, 0.0, 39.4), hx: 5.0, hz: 0.3, top: 3.0 })
+    g.gate(8.0, 30.0, true, GATE_STREET)
+    g.decor.push(Inst { mesh: M_NEON_VELVET, m: place(v3(8.0, 2.75, 30.34), 0.0), tint: lit(1.0, 0.10, 0.16, 7.0) })
+    let _ = g.prop(M_STANCHION, 5.6, 31.6, 0.0)
+    let _ = g.prop(M_STANCHION, 9.9, 31.6, 0.0)
+    let _ = g.prop(M_PLANT, 6.2, 30.8, 0.4)
+    let _ = g.prop(M_PLANT, 9.8, 30.8, 2.4)
+    // ── foyer ──
+    g.walls(3.0, 20.0, 3.0, 30.0, M_WALL, hp, wine)
+    g.walls(3.0, 20.0, 7.0, 20.0, M_WALL, 0.0, wine)
+    g.walls(9.0, 20.0, 15.0, 20.0, M_WALL, 0.0, wine)
+    g.gate(8.0, 20.0, true, GATE_SERVICE)
+    g.walls(15.0, 26.0, 15.0, 32.0, M_WALL, 0.0 - hp, wine)
+    g.walls(15.0, 12.0, 15.0, 24.0, M_WALL, 0.0 - hp, wine)
+    g.gate(15.0, 25.0, false, GATE_HALL)
+    let _ = g.prop(M_STATUE, 13.9, 23.4, 0.0 - hp)
+    let _ = g.prop(M_STATUE, 13.9, 26.6, 0.0 - hp)
+    let _ = g.prop(M_BAR, 5.4, 23.2, hp)
+    let _ = g.prop(M_BAR, 5.4, 25.2, hp)
+    let _ = g.prop(M_ARMCHAIR, 10.6, 21.4, 0.2)
+    let _ = g.prop(M_ARMCHAIR, 12.4, 21.4, -0.2)
+    let _ = g.prop(M_TABLE_LOW, 11.5, 22.6, 0.0)
+    let _ = g.prop(M_PLANT, 3.9, 29.1, 1.0)
+    let _ = g.prop(M_PLANT, 14.0, 29.1, 3.0)
+    let _ = g.prop(M_ARMCHAIR, 11.6, 28.6, pi)
+    let bf = g.prop(M_BOTTLE, 11.3, 22.6, 0.0)
+    g.props[bf].y = 0.42
+    // ── service corridor ──
+    g.walls(3.0, 8.0, 3.0, 20.0, M_BRICK, hp, brick)
+    g.walls(3.0, 8.0, 15.0, 8.0, M_BRICK, 0.0, brick)
+    let _ = g.prop(M_SHELF, 5.0, 8.5, 0.0)
+    let _ = g.prop(M_SHELF, 9.0, 8.5, 0.0)
+    let _ = g.prop(M_TABLE, 6.0, 13.0, 0.0)
+    let _ = g.prop(M_TABLE_LOW, 11.6, 15.6, 0.7)
+    let _ = g.prop(M_STOOL, 7.0, 13.6, 0.0)
+    // ── hall ──
+    g.walls(15.0, 8.0, 45.0, 8.0, M_WALL, 0.0, noir)
+    g.walls(15.0, 32.0, 45.0, 32.0, M_WALL_LOW, pi, noir)
+    g.walls(45.0, 8.0, 45.0, 12.0, M_WALL, 0.0 - hp, noir)
+    g.walls(45.0, 28.0, 45.0, 32.0, M_WALL, 0.0 - hp, noir)
+    for i in 0..6 { let _ = g.prop(M_BAR, 20.0 + i.to_f32() * 2.0, 11.2, 0.0) }
+    for i in 0..6 { let _ = g.prop(M_SHELF, 20.0 + i.to_f32() * 2.0, 8.5, 0.0) }
+    for i in 0..6 { let _ = g.prop(M_STOOL, 20.4 + i.to_f32() * 1.95, 12.1, 0.4 * i.to_f32()) }
+    for i in 0..5 {
+        let b = g.prop(M_BOTTLE + g.vis.pick(3), 20.2 + i.to_f32() * 2.3, 11.15, 0.0)
+        g.props[b].y = 1.10
+    }
+    let bk = g.prop(M_BUCKET, 25.6, 11.1, 0.0)
+    g.props[bk].y = 1.10
+    g.decor.push(Inst { mesh: M_NEON_FAN, m: place(v3(25.0, 2.7, 8.32), 0.0), tint: lit(1.0, 0.55, 0.20, 6.0) })
+    g.decor.push(Inst { mesh: M_NEON_BAR, m: place(v3(20.6, 3.0, 8.3), 0.0).scale(4.4, 1.0, 1.0), tint: lit(1.0, 0.08, 0.16, 6.0) })
+    g.decor.push(Inst { mesh: M_NEON_BAR, m: place(v3(29.4, 3.0, 8.3), 0.0).scale(4.4, 1.0, 1.0), tint: lit(1.0, 0.08, 0.16, 6.0) })
+    g.decor.push(Inst { mesh: M_NEON_BAR, m: place(v3(25.0, 0.16, 11.66), 0.0).scale(12.0, 1.0, 1.0), tint: lit(1.0, 0.42, 0.12, 5.0) })
+    let _ = g.prop(M_DJ, 39.0, 10.2, 0.0)
+    let _ = g.prop(M_SPEAKER, 35.3, 9.6, 0.25)
+    let _ = g.prop(M_SPEAKER, 42.7, 9.6, -0.25)
+    g.decor.push(Inst { mesh: M_NEON_BAR, m: place(v3(39.0, 3.1, 8.42), 0.0).scale(8.0, 1.0, 1.0), tint: lit(0.12, 0.38, 1.0, 6.5) })
+    g.decor.push(Inst { mesh: M_NEON_BAR, m: place(v3(39.0, 2.5, 8.42), 0.0).scale(6.0, 1.0, 1.0), tint: lit(0.9, 0.08, 0.6, 6.0) })
+    g.decor.push(Inst { mesh: M_NEON_BAR, m: place(v3(39.0, 1.9, 8.42), 0.0).scale(4.0, 1.0, 1.0), tint: lit(0.12, 0.38, 1.0, 6.5) })
+    for i in 0..5 { g.decor.push(Inst { mesh: M_TRUSS, m: place(v3(35.0 + i.to_f32() * 2.0, 4.4, 11.4), 0.0), tint: rgb(0.5, 0.5, 0.55) }) }
+    for i in 0..6 {
+        // Each head looks at its own patch of the dance floor.
+        let x = 34.8 + i.to_f32() * 1.7
+        let c = if i % 3 == 0 { CRIMSON } else if i % 3 == 1 { AMBER } else { ELECTRIC }
+        g.decor.push(Inst { mesh: M_LAMP, m: place(v3(x, 4.2, 11.4), v3(30.0 + i.to_f32() * 1.4 - x, 0.0, 8.0).heading()), tint: lit(c.x, c.y, c.z, 1.5) })
+    }
+    let columns: [(f32, f32); 4] = [(24.0, 14.0), (38.0, 14.0), (24.0, 26.0), (38.0, 26.0)]
+    for c in columns { let _ = g.prop(M_COLUMN, c.0, c.1, 0.0) }
+    // Floor-edge light strips around the dance floor.
+    let edge = lit(0.16, 0.42, 1.0, 5.0)
+    g.decor.push(Inst { mesh: M_NEON_EDGE, m: place(v3(31.0, 0.03, 14.9), 0.0).scale(12.2, 1.0, 1.0), tint: edge })
+    g.decor.push(Inst { mesh: M_NEON_EDGE, m: place(v3(31.0, 0.03, 25.1), 0.0).scale(12.2, 1.0, 1.0), tint: edge })
+    g.decor.push(Inst { mesh: M_NEON_EDGE, m: place(v3(24.9, 0.03, 20.0), hp).scale(10.2, 1.0, 1.0), tint: edge })
+    g.decor.push(Inst { mesh: M_NEON_EDGE, m: place(v3(37.1, 0.03, 20.0), hp).scale(10.2, 1.0, 1.0), tint: edge })
+    for i in 0..3 {
+        let _ = g.prop(M_BOOTH, 16.0, 14.4 + i.to_f32() * 3.0, hp)
+        let t = g.prop(M_TABLE_LOW, 17.2, 14.4 + i.to_f32() * 3.0, hp)
+        let _ = t
+    }
+    for i in 0..4 {
+        let x = 20.0 + i.to_f32() * 6.6
+        let _ = g.prop(M_BOOTH, x, 31.2, pi)
+        let _ = g.prop(M_TABLE_LOW, x, 30.0, 0.0)
+        let b = g.prop(M_BOTTLE + g.vis.pick(3), x + 0.2, 30.0, 0.0)
+        g.props[b].y = 0.42
+    }
+    g.setting(20.4, 20.6, 3, 0.3)
+    g.setting(20.8, 27.6, 3, 1.1)
+    g.setting(41.4, 17.2, 3, 0.8)
+    g.setting(41.6, 27.4, 3, 2.2)
+    g.setting(29.4, 28.2, 2, 0.5)
+    g.setting(35.0, 28.4, 2, 2.0)
+    let _ = g.prop(M_CHANDELIER, 20.6, 24.0, 0.0)
+    let _ = g.prop(M_CHANDELIER, 41.4, 22.6, 0.4)
+    let _ = g.prop(M_MIRRORBALL, 31.0, 20.0, 0.0)
+    let _ = g.prop(M_BREAKER, 15.25, 22.4, hp)
+    // ── glass lounge ──
+    for i in 0..8 {
+        let z = 13.0 + i.to_f32() * 2.0
+        g.decor.push(Inst { mesh: M_FRAME, m: place(v3(45.0, 0.0, z), hp), tint: rgb(0.8, 0.6, 0.35) })
+        let _ = g.prop(M_PANE, 45.0, z, hp)
+    }
+    g.walls(45.0, 8.0, 55.0, 8.0, M_WALL, 0.0, wine)
+    g.walls(55.0, 8.0, 55.0, 32.0, M_WALL, 0.0 - hp, wine)
+    g.walls(45.0, 32.0, 55.0, 32.0, M_WALL_LOW, pi, wine)
+    for i in 0..3 {
+        let z = 12.0 + i.to_f32() * 7.0
+        let _ = g.prop(M_BOOTH, 54.0, z, 0.0 - hp)
+        let _ = g.prop(M_TABLE_LOW, 52.6, z, hp)
+        let _ = g.prop(M_ARMCHAIR, 51.4, z + 0.9, hp + 0.3)
+    }
+    let _ = g.prop(M_STATUE, 47.0, 9.2, 0.6)
+    let _ = g.prop(M_PLANT, 46.4, 31.0, 0.6)
+    g.setting(48.6, 20.0, 4, 0.2)
+    g.decor.push(Inst { mesh: M_NEON_BAR, m: place(v3(50.0, 3.0, 8.3), 0.0).scale(8.0, 1.0, 1.0), tint: lit(1.0, 0.45, 0.14, 5.5) })
+    // ── lights ──
+    g.lamp(bulb(8.0, 3.0, 31.4, 9.0, CRIMSON.mul(20.0)), 1, 0)
+    g.lamp(spot(3.6, 6.0, 40.0, 8.0, 34.0, 16.0, MOON.mul(120.0), 0.62, 0.9), 0, 0)
+    g.lamp(spot(8.0, 3.8, 30.6, 8.0, 32.4, 7.0, AMBER.mul(34.0), 0.75, 0.8), 0, 0)
+    g.lamp(bulb(5.0, 2.7, 24.2, 6.5, AMBER.mul(15.0)), 0, 1)
+    g.lamp(spot(13.0, 3.6, 25.0, 13.9, 23.6, 6.0, AMBER.mul(38.0), 0.60, 0.7), 0, 1)
+    g.lamp(spot(13.0, 3.6, 25.4, 13.9, 26.6, 6.0, AMBER.mul(38.0), 0.60, 0.7), 0, 1)
+    g.lamp(spot(9.0, 4.6, 25.0, 9.0, 25.2, 9.0, v3(1.0, 0.66, 0.40).mul(60.0), 0.80, 0.6), 0, 1)
+    g.lamp(bulb(12.4, 2.4, 21.6, 6.0, CRIMSON.mul(12.0)), 0, 1)
+    g.lamp(spot(6.4, 3.6, 13.0, 6.4, 13.2, 7.5, v3(0.75, 0.90, 1.0).mul(34.0), 0.70, 0.8), 1, 2)
+    g.lamp(bulb(12.4, 2.6, 14.6, 6.5, CRIMSON.mul(10.0)), 0, 2)
+    // bar
+    for i in 0..4 { g.lamp(bulb(20.6 + i.to_f32() * 3.0, 2.3, 9.4, 4.6, AMBER.mul(10.0)), 0, 3) }
+    g.lamp(bulb(20.0, 0.7, 12.4, 4.0, AMBER.mul(4.5)), 0, 3)
+    g.lamp(bulb(25.0, 0.7, 12.4, 4.0, AMBER.mul(4.5)), 0, 3)
+    g.lamp(bulb(30.0, 0.7, 12.4, 4.0, AMBER.mul(4.5)), 0, 3)
+    // stage and dance floor: the moving heads cast real shadows
+    g.lamp(spot(34.8, 5.4, 11.4, 29.0, 19.0, 17.0, CRIMSON.mul(260.0), 0.27, 3.4), 2, 3)
+    g.lamp(spot(43.3, 5.4, 11.4, 33.0, 21.0, 18.0, ELECTRIC.mul(330.0), 0.27, 3.4), 2, 3)
+    g.lamp(spot(31.0, 7.2, 20.0, 31.0, 20.2, 12.0, v3(0.80, 0.84, 1.0).mul(110.0), 0.66, 0.8), 0, 3)
+    g.lamp(spot(38.2, 5.4, 11.4, 36.0, 24.0, 18.0, MAGENTA.mul(210.0), 0.20, 3.2), 2, 3)
+    g.lamp(bulb(39.0, 2.4, 9.2, 6.0, ELECTRIC.mul(18.0)), 3, 3)
+    g.lamp(bulb(31.0, 0.5, 15.2, 5.0, ELECTRIC.mul(6.0)), 3, 3)
+    g.lamp(bulb(31.0, 0.5, 24.8, 5.0, ELECTRIC.mul(6.0)), 3, 3)
+    // booths and settings
+    g.lamp(bulb(16.6, 1.9, 15.8, 4.6, CRIMSON.mul(6.0)), 0, 3)
+    g.lamp(bulb(16.6, 1.9, 19.4, 4.6, CRIMSON.mul(6.0)), 0, 3)
+    for i in 0..4 { g.lamp(bulb(20.0 + i.to_f32() * 6.6, 1.8, 30.4, 4.4, (if i % 2 == 0 { CRIMSON } else { MAGENTA }).mul(5.5)), 0, 3) }
+    // chandeliers (kind 4 goes out when the prop falls)
+    for i in 0..g.props.len() {
+        if g.props[i].mesh != M_CHANDELIER { continue }
+        let q = g.props[i].p
+        g.lamps.push(Lamp { l: bulb(q.x, 3.0, q.z, 8.5, v3(1.0, 0.62, 0.28).mul(30.0)), base: v3(q.x, 3.0, q.z), kind: 4, prop: i.to_i32(), zone: 3 })
+        g.lamps.push(Lamp { l: spot(q.x, 5.2, q.z, q.x, q.z + 0.01, 8.0, v3(1.0, 0.66, 0.34).mul(40.0), 0.75, 0.6), base: v3(q.x, 5.2, q.z), kind: 4, prop: i.to_i32(), zone: 3 })
+    }
+    // lounge
+    g.lamp(spot(49.0, 5.2, 20.0, 49.0, 20.2, 10.0, v3(1.0, 0.70, 0.42).mul(70.0), 0.72, 0.6), 0, 4)
+    g.lamp(bulb(53.0, 2.0, 12.4, 5.5, AMBER.mul(13.0)), 0, 4)
+    g.lamp(bulb(53.0, 2.0, 19.4, 5.5, CRIMSON.mul(8.0)), 0, 4)
+    g.lamp(bulb(53.0, 2.0, 26.4, 5.5, AMBER.mul(13.0)), 0, 4)
+    g.lamp(bulb(48.0, 2.4, 10.0, 5.5, ELECTRIC.mul(11.0)), 0, 4)
+    g.dress_velvet()
+    // ── weapons left lying around ──
+    g.lay(A_CUE, 9.6, 27.0)
+    g.lay(A_VERDICT, 6.2, 9.7)
+    g.lay(A_HORNET, 11.4, 10.4)
+    g.lay(A_MAGISTRATE, 25.0, 9.8)
+    g.lay(A_HALO, 49.0, 10.2)
+}
+pub fn Game.lay(mut g: Game, arm: u32, x: f32, z: f32) {
+    let a = arm_of(arm)
+    g.picks.push(Pickup { arm, ammo: a.mag, mags: 1, p: v3(x, 0.06, z), v: V3 {}, rot: v3(0.0, 0.7, std.f32.HALF_PI), spin: V3 {}, rest: true })
+}
+
+/// Everything that makes the club look used. Wall pieces sit on the panel face, 0.10 out from the grid line, or 0.15 on a pilaster.
+fn Game.dress_velvet(mut g: Game) {
+    let brick = rgb(0.16, 0.15, 0.17)
+    let noir = rgb(0.30, 0.26, 0.28)
+    let wine = rgb(0.42, 0.10, 0.13)
+    let pi = std.f32.PI
+    let hp = std.f32.HALF_PI
+    let ground: f32 = -0.018
+    // Backs of the partitions, papered for the room they face.
+    g.facing(3.0, 30.0, 7.0, 30.0, M_WALL, pi, wine)
+    g.facing(9.0, 30.0, 15.0, 30.0, M_WALL, pi, wine)
+    g.facing(3.0, 20.0, 7.0, 20.0, M_BRICK, pi, brick)
+    g.facing(9.0, 20.0, 15.0, 20.0, M_BRICK, pi, brick)
+    g.facing(15.0, 26.0, 15.0, 32.0, M_WALL, hp, noir)
+    g.facing(15.0, 12.0, 15.0, 24.0, M_WALL, hp, noir)
+    g.facing(45.0, 8.0, 45.0, 12.0, M_WALL, hp, wine)
+    g.facing(45.0, 28.0, 45.0, 32.0, M_WALL, hp, wine)
+    g.put(M_DOORWAY, 8.0, 0.0, 30.0, 0.0)
+    g.put(M_DOORWAY, 8.0, 0.0, 20.0, 0.0)
+    g.put(M_DOORWAY, 15.0, 0.0, 25.0, hp)
+    // ── street ──
+    for i in 0..3 { g.put(M_CARPET, 8.0, ground, 31.35 + i.to_f32() * 2.0, 0.0) }
+    for i in 0..5 { g.put(M_KERB, 4.0 + i.to_f32() * 2.0, ground, 39.4, 0.0) }
+    g.put(M_POSTER, 5.5, 1.85, 30.10, 0.0)
+    g.put(M_POSTER, 10.5, 1.85, 30.10, 0.0)
+    g.put(M_PIPES, 3.07, ground, 35.0, hp)
+    g.put(M_PIPES, 12.93, ground, 37.0, 0.0 - hp)
+    g.put(M_BIN, 3.42, ground, 37.0, hp)
+    g.put(M_BIN, 12.62, ground, 33.2, 0.0 - hp)
+    g.put(M_CRATES, 12.60, ground, 34.4, 0.3)
+    g.put(M_PAPERS, 10.7, ground, 35.2, 0.6)
+    g.put(M_PAPERS, 5.0, ground, 36.6, 2.4)
+    g.put(M_DRAIN, 10.2, ground, 37.6, 0.0)
+    // ── foyer ──
+    g.put(M_CARPET, 8.0, 0.001, 28.55, 0.0)
+    g.put(M_RUG, 9.3, 0.001, 25.0, 0.0)
+    g.put(M_COATS, 3.16, 0.0, 23.6, hp)
+    g.put(M_COATS, 3.16, 0.0, 25.8, hp)
+    g.put(M_COUNTER, 5.38, 1.10, 23.2, hp)
+    g.put(M_FLOWERS, 5.36, 1.10, 25.6, 0.4)
+    g.put(M_CLOCK, 11.0, 2.30, 20.15, 0.0)
+    g.put(M_PICTURE_A, 12.5, 2.00, 20.10, 0.0)
+    g.put(M_PICTURE_A, 4.5, 2.00, 20.10, 0.0)
+    g.put(M_PICTURE_B, 3.15, 2.05, 28.0, hp)
+    g.put(M_PENDANT, 9.0, 3.30, 25.0, 0.0)
+    g.put(M_LITTER, 12.0, 0.001, 24.4, 0.8)
+    // ── service corridor ──
+    g.put(M_PIPES, 12.0, 0.0, 8.07, 0.0)
+    g.put(M_PIPES, 3.07, 0.0, 15.0, hp)
+    g.put(M_POSTER, 7.0, 1.75, 8.08, 0.0)
+    g.put(M_CRATES, 3.46, 0.0, 8.48, 0.1)
+    g.put(M_CRATES, 14.48, 0.0, 8.52, 1.2)
+    g.put(M_CRATES, 3.50, 0.0, 19.46, 0.7)
+    g.put(M_BIN, 14.52, 0.0, 18.6, 0.0 - hp)
+    g.put(M_PENDANT, 6.4, 2.75, 13.0, 0.0)
+    let shade: [(f32, f32); 3] = [(12.4, 14.6), (5.0, 17.8), (11.0, 10.0)]
+    for q in shade {
+        g.put(M_PENDANT, q.0, 2.55, q.1, 0.0)
+        g.lamp(spot(q.0, 2.52, q.1, q.0 + 0.1, q.1, 5.5, AMBER.mul(22.0), 0.95, 0.5), if q.0 < 6.0 { 1 } else { 0 }, 2)
+    }
+    g.put(M_PAPERS, 9.6, 0.004, 16.8, 1.1)
+    g.put(M_LITTER, 5.4, 0.001, 11.0, 2.6)
+    g.put(M_POSTER, 3.10, 1.75, 11.5, hp)
+    // ── hall ──
+    for i in 0..2 {
+        let s = i.to_f32()
+        g.put(M_BARWARE_A, 21.35 + s * 5.02, 1.10, 11.2, 0.0)
+        g.put(M_BARWARE_B, 23.62 + s * 4.66, 1.10, 11.2, 0.0)
+        g.put(M_PICTURE_B, 17.0 + s * 16.0, 2.05, 8.15, 0.0)
+    }
+    g.put(M_FLOWERS, 30.5, 1.10, 11.2, 1.0)
+    for i in 0..4 { g.decor.push(Inst { mesh: M_DRAPE, m: place(v3(36.0 + i.to_f32() * 2.0, 0.0, 8.08), 0.0), tint: rgb(0.34, 0.02, 0.05) }) }
+    g.put(M_CABLES, 37.0, 0.010, 9.2, 0.06)
+    g.put(M_CABLES, 41.1, 0.010, 9.3, 3.0)
+    g.put(M_CABLES, 35.6, 0.010, 10.9, 1.2)
+    for i in 0..3 { g.put(M_PICTURE_B, 15.15, 2.15, 14.0 + i.to_f32() * 3.0, hp) }
+    let foil: [(f32, f32); 6] = [(27.4, 17.4), (31.2, 20.2), (34.6, 22.6), (33.8, 17.0), (28.2, 23.0), (30.6, 16.4)]
+    for i in 0..6 { g.put(M_CONFETTI, foil[i].0, 0.009, foil[i].1, i.to_f32() * 1.1) }
+    let mess: [(f32, f32); 7] = [(19.4, 22.2), (22.4, 26.6), (42.8, 18.8), (40.2, 25.6), (31.4, 29.0), (18.0, 16.2), (25.8, 12.9)]
+    for i in 0..7 { g.put(M_LITTER, mess[i].0, 0.001, mess[i].1, i.to_f32() * 0.9) }
+    for i in 0..5 { g.put(M_POST, 15.0 + i.to_f32() * 10.0, 0.0, 32.0, 0.0) }
+    // ── lounge ──
+    g.put(M_MIRROR, 50.0, 2.10, 8.16, 0.0)
+    g.put(M_PICTURE_A, 47.5, 2.00, 8.10, 0.0)
+    g.put(M_PICTURE_A, 52.5, 2.00, 8.10, 0.0)
+    for i in 0..3 { g.put(M_PICTURE_B, 54.85, 2.15, 12.0 + i.to_f32() * 7.0, 0.0 - hp) }
+    g.put(M_PENDANT, 48.6, 2.70, 20.0, 0.0)
+    g.put(M_LITTER, 50.4, 0.001, 22.2, 0.5)
+    g.put(M_LITTER, 51.4, 0.001, 14.8, 2.1)
+    // ── pools and overhead ──
+    g.edging(23.3, 13.3, 15.4, 13.4)
+    g.edging(46.4, 11.4, 3.6, 5.6)
+    g.edging(46.4, 23.0, 3.6, 6.4)
+    g.roof()
+    // Wall lights, one to a pilaster. The ones over a dark stretch carry a small bulb.
+    let west = v3(1.0, 0.0, 0.0)
+    let sconces: [(f32, f32, f32, bool); 22] = [
+        (4.0, 30.0, 0.0, true), (12.0, 30.0, 0.0, true), (6.0, 20.0, 0.0, false), (10.0, 20.0, 0.0, true), (14.0, 20.0, 0.0, false),
+        (3.0, 21.0, 1.0, false), (3.0, 29.0, 1.0, false), (16.0, 8.0, 0.0, true), (18.0, 8.0, 0.0, false), (32.0, 8.0, 0.0, true), (34.0, 8.0, 0.0, false),
+        (44.0, 8.0, 0.0, true), (15.0, 12.0, 1.0, false), (15.0, 16.0, 1.0, false), (15.0, 19.0, 1.0, true), (15.0, 28.0, 1.0, true),
+        (49.0, 8.0, 0.0, false), (51.0, 8.0, 0.0, false), (54.0, 8.0, 0.0, false), (55.0, 15.0, -1.0, true), (55.0, 22.0, -1.0, true), (55.0, 29.0, -1.0, true)
+    ]
+    for q in sconces {
+        let n = if q.2 == 0.0 { v3(0.0, 0.0, 1.0) } else { west.mul(q.2) }
+        g.decor.push(Inst { mesh: M_SCONCE, m: place(v3(q.0, 2.02, q.1).add(n.mul(0.155)), q.2 * hp), tint: Tint {} })
+        if q.3 { g.lamp(bulb(q.0 + n.x * 0.42, 2.16, q.1 + n.z * 0.42, 2.8, AMBER.mul(3.2)), 0, if q.0 > 45.0 { 4 } else if q.0 >= 15.0 { 3 } else { 1 }) }
+    }
+}

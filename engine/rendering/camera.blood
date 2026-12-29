@@ -1,0 +1,40 @@
+/// Projection helpers. Clip space is WebGPU's: z in 0..1, y up.
+namespace lw
+
+@derive(Copy)
+pub struct M4 { pub e: [f32; 16] }
+
+pub fn M4.mul(a: M4, b: M4) -> M4 {
+    let r: [f32; 16] = [0.0; 16]
+    for c in 0..4 { for w in 0..4 {
+        let s: f32 = 0.0
+        for k in 0..4 { s += a.e[k * 4 + w] * b.e[c * 4 + k] }
+        r[c * 4 + w] = s
+    } }
+    M4 { e: r }
+}
+pub fn view_of(eye: V3, f: Mat) -> M4 {
+    // `f` has +Z along the view direction and +Y up; screen right is up × forward reversed.
+    let r = f.x.mul(-1.0)
+    let u = f.y
+    let z = f.z
+    M4 { e: [r.x, u.x, z.x, 0.0, r.y, u.y, z.y, 0.0, r.z, u.z, z.z, 0.0, 0.0 - r.dot(eye), 0.0 - u.dot(eye), 0.0 - z.dot(eye), 1.0] }
+}
+pub fn persp(fov: f32, aspect: f32, near: f32, far: f32) -> M4 {
+    let t = 1.0 / (fov * 0.5).tan()
+    M4 { e: [t / aspect, 0.0, 0.0, 0.0, 0.0, t, 0.0, 0.0, 0.0, 0.0, far / (far - near), 1.0, 0.0, 0.0, 0.0 - near * far / (far - near), 0.0] }
+}
+pub fn ortho(w: f32, h: f32, near: f32, far: f32) -> M4 {
+    M4 { e: [2.0 / w, 0.0, 0.0, 0.0, 0.0, 2.0 / h, 0.0, 0.0, 0.0, 0.0, 1.0 / (far - near), 0.0, 0.0, 0.0, 0.0 - near / (far - near), 1.0] }
+}
+
+@derive(Copy)
+pub struct View { pub eye: V3, pub f: Mat, pub fov: f32, pub aspect: f32 }
+pub fn View.matrix(v: View) -> M4 { persp(v.fov, v.aspect, 0.5, 90.0).mul(view_of(v.eye, v.f)) }
+/// World point on the plane y = `h` under a screen position in -1..1.
+pub fn View.pick(v: View, nx: f32, ny: f32, h: f32) -> V3 {
+    let t = (v.fov * 0.5).tan()
+    let d = v.f.z.add(v.f.x.mul(0.0 - nx * t * v.aspect)).add(v.f.y.mul(ny * t))
+    let dy = if d.y.abs() < 0.0001 { -0.0001 } else { d.y }
+    v.eye.add(d.mul((h - v.eye.y) / dy))
+}

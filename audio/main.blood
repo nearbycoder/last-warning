@@ -1,0 +1,68 @@
+/// Offline synthesiser. The host calls these once at load, in a worker.
+namespace synth
+
+/// Sounds the game knows by number. The mixer has more; see `syn_bank`.
+@export("syn_root")
+pub fn root() -> u32 { 38 }
+/// Frames in the longest music loop. A stem may be shorter; it always divides this.
+@export("syn_len")
+pub fn syn_len() -> u32 { loop_len().to_u32() }
+@export("syn_sfx")
+pub fn syn_sfx(id: u32, mut out: [f32]) -> u32 { sfx(id, 0, mut out) }
+/// Writes left then right, and returns the frames in each.
+@export("syn_stem")
+pub fn syn_stem(id: u32, mut out: [f32]) -> u32 {
+    let b = stem(id)
+    for i in 0..b.n { out[i] = b.l[i]; out[b.n + i] = b.r[i] }
+    b.n.to_u32()
+}
+/// Everything in the bank, the mixer's own sounds included.
+@export("syn_bank")
+pub fn syn_bank() -> u32 { SPEC.len().to_u32() }
+@export("syn_takes")
+pub fn syn_takes(id: u32) -> u32 { SPEC[id.to_u64()].takes }
+@export("syn_take")
+pub fn syn_take(id: u32, take: u32, mut out: [f32]) -> u32 { sfx(id, take, mut out) }
+@export("syn_stems")
+pub fn syn_stems() -> u32 { STEMS }
+/// Impulse responses: street, foyer, hall. Left then right.
+@export("syn_rooms")
+pub fn syn_rooms() -> u32 { SPACES.len().to_u32() }
+@export("syn_room")
+pub fn syn_room(id: u32, mut out: [f32]) -> u32 { room(id, mut out) }
+
+test "every take of every effect is audible, bounded, centred and quiet at both ends" {
+    let o: Vec<f32> = Vec.filled(300000, 0.0)
+    for id in 0..syn_bank() {
+        for t in 0..syn_takes(id) {
+            let n = sfx(id, t, mut o).to_u64()
+            let peak: f32 = 0.0
+            let sum: f32 = 0.0
+            for i in 0..n { sum += o[i]; if o[i].abs() > peak { peak = o[i].abs() } }
+            assert peak > 0.30 && peak < 0.90
+            assert (sum / n.to_f32()).abs() < 0.001
+            assert o[0].abs() < 0.01
+            assert o[n - 1].abs() < 0.001
+        }
+    }
+}
+test "takes differ, and the same take is always the same" {
+    let a: Vec<f32> = Vec.filled(100000, 0.0)
+    let b: Vec<f32> = Vec.filled(100000, 0.0)
+    let n = sfx(0, 0, mut a).to_u64()
+    let _ = sfx(0, 0, mut b)
+    let same = true
+    for i in 0..n { if a[i] != b[i] { same = false } }
+    assert same
+    let _ = sfx(0, 1, mut b)
+    for i in 0..n { if a[i] != b[i] { same = false } }
+    assert !same
+}
+test "stems divide the loop and meet at the ends" {
+    // The street has the most going on at its join: rain, a drone and the bass line.
+    let b = stem(6)
+    assert loop_len() % b.n == 0
+    let step: f32 = 0.0
+    for i in 1..b.n { let d = (b.l[i] - b.l[i - 1]).abs(); if d > step { step = d } }
+    assert (b.l[0] - b.l[b.n - 1]).abs() <= step
+}

@@ -1,0 +1,6 @@
+.bloodshot/
+.blood/
+dist/
+node_modules/
+*.log
+.DS_Store

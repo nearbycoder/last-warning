@@ -1,0 +1,123 @@
+/// Procedural locomotion. Feet travel with the ground during stance, so there is no sliding at any speed or
+/// direction; when standing, feet stay planted in the world and re-step only when the body drifts away.
+namespace lw
+
+@derive(Copy)
+pub struct Gait {
+    pub phase: f32 = 0.0
+    pub blend: f32 = 0.0
+    pub lp: V3 = V3 {}
+    pub rp: V3 = V3 {}
+    pub step: f32 = 1.0
+    pub which: u32 = 0
+    pub from: V3 = V3 {}
+    pub lean: V3 = V3 {}
+    pub planted: bool = false
+    pub hit: bool = false
+    /// Hip heading, eased: crossing from running forward to backing off swings the hips instead of snapping them.
+    pub face: f32 = 0.0
+}
+
+@derive(Copy)
+struct Foot { at: V3, toe: f32 }
+
+/// `v` is the local velocity, `len` the ground covered in one stance.
+fn stride(ph: f32, duty: f32, v: V3, len: f32, side: f32, speed: f32) -> Foot {
+    let d = v.unit2()
+    let run = ramp(2.2, 5.0, speed)
+    // Running lands under the body and pushes off well behind it.
+    let base = v3(side * mix(0.115, 0.075, run), 0.085, 0.0).add(d.mul(-0.02 - 0.05 * run))
+    if ph < duty {
+        let t = ph / duty
+        let roll = ramp(0.62, 1.0, t)
+        Foot { at: base.add(d.mul(len * (0.5 - t))).add(v3(0.0, 0.07 * roll, 0.0)), toe: mix(-0.22, 0.0, sat(t * 6.0)) + 0.75 * roll * fmax(d.z, 0.25) }
+    } else {
+        let t = (ph - duty) / (1.0 - duty)
+        // Leaves the floor still travelling with it and comes back already moving backwards: no hitch at either end.
+        let m = (1.0 - duty) / duty * -0.62
+        let e = t * t * (3.0 - 2.0 * t) + (t * t * t - 2.0 * t * t + t) * m + (t * t * t - t * t) * m
+        let lift = (t * std.f32.PI).sin() * mix(0.10, 0.34, run) + 0.07 * (1.0 - t)
+        let tuck = (t * std.f32.PI).sin() * run * -0.10
+        Foot { at: base.add(d.mul(len * (e - 0.5) + tuck)).add(v3(0.0, lift, 0.0)), toe: mix(0.9, -0.25, e) }
+    }
+}
+
+/// Advance the gait and write legs, hips and counter-swinging arms into a pose.
+/// `root` is the actor placement, `vel` the world velocity. `crouch` lowers the hips.
+pub fn Gait.walk(mut g: Gait, root: Mat, vel: V3, dt: f32, crouch: f32, wide: f32) -> Pose {
+    let inv = root.flip()
+    let k = root.y.len()
+    let v = inv.vec(vel).mul(1.0 / (k * k)).flat()
+    let speed = v.len()
+    let moving = speed > 0.35
+    g.blend += ((if moving { 1.0 } else { 0.0 }) - g.blend) * ease(14.0, dt)
+    let duty = mix(0.58, 0.27, ramp(1.0, 4.6, speed))
+    let period = mix(0.94, 0.53, ramp(0.4, 4.8, speed)) - 0.05 * ramp(6.0, 8.0, speed)
+    let old = g.phase
+    if moving { g.phase = g.phase + dt / period; if g.phase >= 1.0 { g.phase -= 1.0 } }
+    // A footfall happens when either foot enters stance.
+    g.hit = moving && ((old > g.phase) || (old < 0.5 && g.phase >= 0.5))
+    let p = Pose {}
+    let run = ramp(2.2, 5.2, speed)
+    // Standing pose with world-planted feet.
+    let sl = v3(0.13 + wide * 0.10, 0.085, 0.07 + wide * 0.10)
+    let sr = v3(-0.13 - wide * 0.10, 0.085, -0.10 - wide * 0.12)
+    if !g.planted || moving {
+        g.planted = true
+        g.lp = root.point(sl)
+        g.rp = root.point(sr)
+        g.step = 1.0
+    }
+    let dl = root.point(sl).dist2(g.lp)
+    let dr = root.point(sr).dist2(g.rp)
+    if g.step >= 1.0 && fmax(dl, dr) > 0.17 {
+        g.step = 0.0
+        g.which = if dl > dr { 0 } else { 1 }
+        g.from = if g.which == 0 { g.lp } else { g.rp }
+    }
+    let lift: [f32; 2] = [0.0, 0.0]
+    if g.step < 1.0 {
+        g.step = fmin(g.step + dt / 0.15, 1.0)
+        let goal = root.point(if g.which == 0 { sl } else { sr })
+        let at = g.from.lerp(goal, ramp(0.0, 1.0, g.step))
+        lift[g.which.to_u64()] = (g.step * std.f32.PI).sin() * 0.07
+        if g.which == 0 { g.lp = at } else { g.rp = at }
+    }
+    let il = local_of(inv, root.o, k, g.lp)
+    let ir = local_of(inv, root.o, k, g.rp)
+    il.y = 0.085 + lift[0]
+    ir.y = 0.085 + lift[1]
+    let len = fmin(speed * period * duty, 1.10)
+    let a = stride(g.phase, duty, v, len, 1.0, speed)
+    let q = g.phase + 0.5
+    let b = stride(if q >= 1.0 { q - 1.0 } else { q }, duty, v, len, -1.0, speed)
+    p.lf = il.lerp(a.at, g.blend)
+    p.rf = ir.lerp(b.at, g.blend)
+    p.ltoe = a.toe * g.blend
+    p.rtoe = b.toe * g.blend
+    // Hips turn toward travel; running backwards keeps them square.
+    let face = if moving { let h = std.f32.atan2(v.x, v.z); if h.abs() > 1.75 { wrap(h + std.f32.PI) } else { h } } else { 0.0 }
+    g.face += (clamp(face, -1.15, 1.15) - g.face) * ease(16.0, dt)
+    let turn_h = g.face * 0.62 * g.blend
+    let bob = (g.phase * std.f32.TAU * 2.0 + 0.6).cos()
+    let sway = (g.phase * std.f32.TAU).sin()
+    p.hip = v3(sway * 0.018 * g.blend, 0.915 - crouch - 0.055 * run * g.blend + bob * mix(0.012, 0.036, run) * g.blend - (1.0 - g.blend) * 0.02 - wide * 0.05, 0.0)
+    let goal_lean = v3(v.z, 0.0, 0.0 - v.x).mul(0.050)
+    g.lean = g.lean.lerp(goal_lean, ease(9.0, dt))
+    p.hipr = v3(g.lean.x * 0.5 + 0.02, turn_h + sway * 0.10 * g.blend, g.lean.z * 0.5 - sway * 0.05 * run)
+    p.chest = v3(g.lean.x + 0.05 + crouch * 0.6, turn_h * 0.25 - sway * 0.22 * run * g.blend, g.lean.z)
+    p.head = v3(g.lean.x * 0.3 + 0.04, 0.0, g.lean.z * 0.2)
+    p.lyaw = 0.16 * (1.0 - g.blend) + turn_h * 1.1
+    p.ryaw = -0.20 * (1.0 - g.blend) + turn_h * 1.1
+    // Arms pump opposite the legs.
+    let sw = (g.phase * std.f32.TAU + 0.5).cos()
+    let hang = p.hip.y + 0.06
+    let dn = v.unit2()
+    let amp = mix(0.12, 0.30, run) * g.blend
+    p.lh = v3(0.27 - 0.03 * run, hang + run * 0.17 + sw * -0.07 * run, 0.05 + run * 0.10).add(dn.mul(sw * -1.0 * amp))
+    p.rh = v3(-0.27 + 0.03 * run, hang + run * 0.17 + sw * 0.07 * run, 0.05 + run * 0.10).add(dn.mul(sw * amp))
+    p.le = 0.15
+    p.re = 0.15
+    p
+}
+fn local_of(inv: Mat, o: V3, k: f32, w: V3) -> V3 { inv.vec(w.sub(o)).mul(1.0 / (k * k)) }

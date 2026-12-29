@@ -1,0 +1,154 @@
+/// One door for all damage, so every source (fist, bullet, chandelier, flying enforcer) obeys the same rules.
+namespace lw
+
+@derive(Copy)
+pub struct Hurt {
+    pub dmg: f32
+    pub stag: f32
+    /// Direction the force travels.
+    pub d: V3
+    pub knock: f32 = 1.0
+    pub tag: u32 = 0
+    pub mine: bool = true
+    /// Attacker, or -1.
+    pub src: i32 = -1
+    pub crit: bool = false
+}
+
+const FOE_DMG: [f32; 3] = [0.55, 1.0, 1.55]
+
+pub fn Game.harm(mut g: Game, i: u64, h: Hurt) -> bool {
+    if i == 0 { return g.harm_vale(h) }
+    let a = g.act[i]
+    if a.st == St.Dead {
+        if a.ragged { g.rags[a.rag].kick_all(h.d.mul(h.knock * 0.7).add(v3(0.0, h.knock * 0.15, 0.0)), fmax(g.pdt, 0.001)) }
+        return false
+    }
+    if a.inv > 0.0 { return false }
+    a.awake = true
+    a.hp -= h.dmg
+    a.flash = 0.75
+    a.stag += h.stag
+    a.seen = g.time
+    a.shiver = fmax(a.shiver, sat(0.25 + h.stag * 0.012))
+    // Even someone too heavy to move shows where it landed.
+    a.rock(h.d, clamp(2.2 + h.stag * 0.07 + h.knock * 0.5, 0.0, 8.0))
+    let big = a.kind == K_MAITRE
+    let at = a.eye()
+    if h.mine {
+        g.tag(h.tag, at)
+        g.tell_ui(U_CHAIN_END + 1, if h.crit { 1.0 } else { 0.0 }, if a.hp <= 0.0 { 1.0 } else { 0.0 }, 0.0)
+    }
+    g.act[i] = a
+    if a.hp <= 0.0 { g.kill(i, h); return true }
+    let broke = a.stag >= a.stag_max
+    if big {
+        // The host never gets knocked about; he can only be broken.
+        if broke { g.act[i].stag = 0.0; g.act[i].start(St.Dazed, V_DAZED, 0.12); g.act[i].tell = 0.0; g.act[i].plan = 0; g.play(S_BONE, a.p, 1.0, 0.8); g.punch(0.06, 0.4) }
+        return true
+    }
+    if h.knock >= 4.0 && a.kind != K_WARDEN || (broke && h.knock >= 3.0) {
+        g.ragdoll(i, h.d.mul(h.knock).add(v3(0.0, 1.0 + h.knock * 0.32, 0.0)), St.Down)
+        g.act[i].stag = 0.0
+        g.drop_arm(i, h.d)
+        return true
+    }
+    if broke {
+        g.act[i].stag = 0.0
+        g.act[i].tell = 0.0
+        g.act[i].plan = 0
+        g.act[i].start(St.Dazed, V_DAZED, 0.10)
+        g.act[i].v = h.d.mul(h.knock)
+        g.play(S_BONE, a.p, 0.7, 1.2)
+        g.ring(a.p, 0.3, 3.2, v3(2.4, 1.6, 0.5), 0.25)
+        return true
+    }
+    let tough = a.kind == K_WARDEN && h.stag < 30.0
+    if a.st != St.Dazed && !tough && h.stag >= 7.0 {
+        let front = h.d.dot(dir(a.yaw)) < 0.0
+        g.act[i].tell = 0.0
+        g.act[i].plan = 0
+        g.act[i].cd = fmax(g.act[i].cd, 0.45)
+        g.act[i].start(St.Hit, if front { V_HIT_F } else { V_HIT_B }, 0.03)
+        g.act[i].v = h.d.mul(h.knock * 1.6)
+    } else { g.act[i].v = a.v.add(h.d.mul(h.knock * 0.5)) }
+    true
+}
+
+fn Game.harm_vale(mut g: Game, h: Hurt) -> bool {
+    let a = g.act[0]
+    if a.st == St.Dead || a.inv > 0.0 || g.god || g.story.over { return false }
+    let dmg = h.dmg * FOE_DMG[g.opt.level.to_u64()]
+    if g.opt.mode == 2 { dmg = 999.0 }
+    a.hp -= dmg
+    a.flash = 1.0
+    a.inv = 0.42
+    a.thrown = 1.0
+    a.rock(h.d, 5.0)
+    g.act[0] = a
+    g.flow.taken += h.dmg
+    g.flow.hits += 1
+    g.break_flow(16.0 + h.dmg * 0.6)
+    g.play(S_HURT, a.p, 0.9, 1.0)
+    g.punch(0.05, 0.45)
+    g.blood(a.eye(), h.d, 0.6)
+    g.tell_ui(U_HURT, h.d.x, h.d.z, sat(a.hp / a.max))
+    if a.hp <= 0.0 {
+        g.act[0].hp = 0.0
+        g.ragdoll(0, h.d.mul(3.6 + h.knock * 0.4).add(v3(0.0, 1.6, 0.0)), St.Dead)
+        g.drop_arm(0, h.d)
+        g.slowmo(0.18, 1.6)
+        g.story.died = g.real
+        g.tell_ui(U_DEAD, 0.0, 0.0, 0.0)
+        return true
+    }
+    if h.knock >= 5.0 {
+        g.act[0].start(St.Hit, V_HIT_F, 0.03)
+        g.act[0].yaw = h.d.mul(-1.0).heading()
+        g.act[0].v = h.d.mul(h.knock * 1.3)
+        g.act[0].inv = 0.8
+    } else if a.st == St.Free { g.act[0].v = a.v.add(h.d.mul(h.knock)) }
+    true
+}
+
+pub fn Game.drop_arm(mut g: Game, i: u64, d: V3) {
+    let a = g.act[i]
+    if a.arm == A_NONE { return }
+    let arm = arm_of(a.arm)
+    let at = a.body.j[skel.HAND_R]
+    let n: u64 = if a.arm == A_TWIN { 2 } else { 1 }
+    let id = if a.arm == A_TWIN { A_KITE } else { a.arm }
+    for _ in 0..n {
+        let v = d.mul(g.vis.range(0.6, 2.0)).add(v3(g.vis.range(-0.8, 0.8), g.vis.range(1.6, 2.8), g.vis.range(-0.8, 0.8)))
+        // Enemies hand over a decent share of a magazine.
+        let ammo = if i == 0 { a.ammo } else if is_gun(id) { (arm.mag.to_f32() * 0.7 + 0.5).to_u32() } else { arm.mag }
+        if ammo > 0 { g.picks.push(Pickup { arm: id, ammo, mags: 0, p: v3(at.x, fmax(at.y, 0.3), at.z), v, rot: v3(g.vis.range(-1.0, 1.0), g.vis.range(-3.0, 3.0), 0.0), spin: v3(g.vis.range(-9.0, 9.0), g.vis.range(-9.0, 9.0), g.vis.range(-9.0, 9.0)) }) }
+    }
+    g.act[i].arm = A_NONE
+    g.act[i].ammo = 0
+}
+
+pub fn Game.kill(mut g: Game, i: u64, h: Hurt) {
+    let a = g.act[i]
+    g.flow.kills += 1
+    g.blood(a.eye(), h.d, 1.0 + h.knock * 0.12)
+    g.drop_arm(i, h.d)
+    let up = if h.tag == T_THROW || h.tag == T_FINISHER { 0.6 } else { 1.3 + h.knock * 0.30 }
+    g.ragdoll(i, h.d.mul(clamp(1.6 + h.knock * 1.05, 0.0, 8.5)).add(v3(0.0, up, 0.0)), St.Dead)
+    g.act[i].hp = 0.0
+    g.play(S_BONE, a.p, 0.5, 0.9)
+    if h.mine {
+        if g.time - g.flow.last_kill < 0.35 && h.tag != T_CHANDELIER { g.tag(T_DOUBLE, a.p) }
+        g.flow.last_kill = g.time
+        // Momentum feeds you: high ranks give a little life back.
+        let back = [0.0_f32, 1.0, 3.0, 5.0, 8.0][g.flow.rank.to_u64()] + (if h.tag == T_FINISHER { 6.0 } else { 0.0 })
+        if g.opt.mode != 2 { g.act[0].hp = fmin(g.act[0].hp + back, g.act[0].max) }
+    }
+    if g.alive_foes() == 0 && g.story.last_wave {
+        g.tag(T_LAST, a.p)
+        g.slowmo(0.16, 1.15)
+        g.cine = 1.0
+        g.cine_foe = a.p
+    } else if h.crit { g.slowmo(0.4, 0.14) }
+}
+pub fn Game.alive_foes(g: Game) -> u32 { let n: u32 = 0; for k in 1..g.act.len() { if g.act[k].alive() { n += 1 } }; n }

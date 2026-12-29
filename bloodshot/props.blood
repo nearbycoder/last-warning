@@ -1,0 +1,58 @@
+/// The Velvet Room set: modular walls, furniture, light fittings, and pre-broken pieces.
+/// Origins sit on the floor at the centre of the footprint; fronts face +Z.
+namespace lw_assets
+
+fn marble() -> Paint { of(K_STONE, ink(212, 206, 200, 0.18)) }
+/// Dark stone for anything flat under a lamp: pale tops blow out from the game camera.
+fn nero() -> Paint { of(K_STONE, ink(74, 66, 72, 0.14)) }
+fn noir() -> Paint { ink(20, 20, 25, 0.22) }
+fn velvet() -> Paint { of(K_VELVET, tinted(ink(255, 255, 255, 0.78))) }
+fn walnut() -> Paint { of(K_WOOD, ink(74, 38, 24, 0.36)) }
+fn roll(a: f32) -> bloodshot.Transform3D { bloodshot.transform_axis_angle(v(0.0, 0.0, 1.0), a) }
+
+fn cube() -> Model {
+    let m = Model.new("cube")
+    m.bx(v(0.0, 0.0, 0.0), v(1.0, 1.0, 1.0), 0.0, tinted(ink(255, 255, 255, 0.5)))
+    m
+}
+fn orb() -> Model {
+    let m = Model.new("orb")
+    m.add(bloodshot.Mesh3D.icosphere(1.0, 2), glow(255, 255, 255))
+    m
+}
+
+pub fn set_pieces() -> Vec<Model> needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let out: Vec<Model> = [
+        cube(), orb()
+    ]
+    for d in 0..3u32 {
+        out.push(round_table(d)); out.push(cloth_table(d)); out.push(low_table(d)); out.push(bar_unit(d)); out.push(bucket(d))
+        out.push(shelf("shelf", d, 1)); out.push(shelf("shelf_b", d, 2))
+        out.push(bottle_model("bottle_a", 0, d)); out.push(bottle_model("bottle_b", 1, d)); out.push(bottle_model("bottle_c", 4, d))
+        out.push(column(d)); out.push(column_stump(d)?); out.push(wall(d)); out.push(wall_brick(d)); out.push(wall_low(d)); out.push(wall_post(d))
+        out.push(glass_frame(d)); out.push(door(d)); out.push(doorway(d)); out.push(curtain(d)); out.push(sconce(d))
+        out.push(speaker(d)); out.push(dj(d)); out.push(moving_head(d)); out.push(truss(d)); out.push(mirrorball(d)); out.push(chandelier(d)); out.push(urn(d))
+        out.push(stanchion(d)); out.push(neon_word(d)); out.push(neon_fan(d)); out.push(neon_bar(d)); out.push(neon_edge(d)); out.push(breaker(d)); out.push(casing(d)); out.push(pendant(d))
+        out.push(picture_a(d)); out.push(picture_b(d)); out.push(poster(d)); out.push(looking_glass(d)); out.push(wall_clock(d)); out.push(coats(d)); out.push(pipes(d))
+        out.push(rug(d)); out.push(runner_rug(d)); out.push(cables(d)); out.push(litter(d)); out.push(confetti(d)); out.push(papers(d)); out.push(drain(d))
+        out.push(bin(d)); out.push(crates(d)); out.push(kerb(d)); out.push(barware_a(d)); out.push(barware_b(d)); out.push(counter(d)); out.push(flowers(d))
+        out.push(coping(d)); out.push(ceiling(d)); out.push(joists(d)); out.push(frieze(d)); out.push(hanger(d))
+        out.push(stool(d)?); out.push(armchair(d)?); out.push(booth(d)?)
+    }
+    for m in statues()? { out.push(m.clone()) }
+    out.push(chunk("chunk_a", v(0.26, 0.20, 0.22), 1, of(K_STONE, tinted(ink(255, 255, 255, 0.6)))))
+    out.push(splinter("chunk_b", of(K_WOOD, tinted(ink(255, 255, 255, 0.6)))))
+    out.push(chunk("chunk_c", v(0.16, 0.16, 0.14), 3, of(K_STONE, tinted(ink(255, 255, 255, 0.6)))))
+    out.push(shard("shard_a", [-0.10, -0.05, -0.01, -0.08, 0.09, -0.03, 0.04, 0.05, -0.05, 0.08], 0.010, of(K_GLASS, tinted(ink(255, 255, 255, 0.04)))))
+    out.push(shard("shard_b", [-0.05, -0.08, 0.05, -0.05, 0.02, 0.09], 0.009, of(K_GLASS, tinted(ink(255, 255, 255, 0.04)))))
+    // Weld, and leave out a middle level that would save little over the close-up one.
+    let full: Map<str, u64> = Map.new()
+    let keep: Vec<Model> = []
+    for m in out {
+        let k = m.clone()
+        k.weld()
+        if k.name.ends_with("_mid") { if k.tris() * 3 > (full.get(k.name[0..k.name.len() - 4]) ?? 0) * 2 { continue } } else { full.insert(k.name.clone(), k.tris()) }
+        keep.push(move k)
+    }
+    keep
+}

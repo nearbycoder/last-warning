@@ -1,0 +1,539 @@
+/// The score of the Velvet Room: sixteen bars in F minor at 126 BPM, swung, written as stems the mixer brings in and
+/// out with the fight. One seven-note theme (C, D flat, G, A flat; F, G, C) runs through all of it. Eight bars hold it
+/// over changing chords, eight more climb out through A flat and fall back on C7. Every stem follows the same chords,
+/// so any of them can play with any other.
+namespace synth
+
+pub const BPM: f32 = 126.0
+pub const BARS: u64 = 16
+/// Frames in a sixteenth and in a bar. Both are whole numbers at this tempo, so nothing drifts.
+const STEP: u64 = 5250
+const BAR: u64 = 84000
+/// Off-beat sixteenths arrive this late.
+const SWING: u64 = 700
+pub fn loop_len() -> u64 { BAR * BARS }
+fn at(step: u64) -> u64 { step * STEP + (if step % 2 == 1 { SWING } else { 0 }) }
+
+/// Bass note of each bar, and the four notes above it. Inner voices move by a step or stay where they are.
+//  Fm7 Fm6/9 Dbmaj9 Dbmaj7#11 | Bbm9 Bbm11 Gm7b5 C7b9 | Abmaj9 Eb/G Fm7 Cm7/Eb | Dbmaj9 Bbm9 Db7#11 C7#9
+const ROOT: [f32; 16] = [41.0, 41.0, 37.0, 37.0, 34.0, 34.0, 43.0, 36.0, 44.0, 43.0, 41.0, 39.0, 37.0, 34.0, 37.0, 36.0]
+const CHORD: [[f32; 4]; 16] = [
+    [56.0, 60.0, 63.0, 65.0], [56.0, 60.0, 62.0, 67.0], [56.0, 60.0, 63.0, 65.0], [55.0, 60.0, 63.0, 65.0]
+    [56.0, 60.0, 61.0, 65.0], [56.0, 60.0, 61.0, 63.0], [55.0, 58.0, 61.0, 65.0], [52.0, 58.0, 61.0, 68.0]
+    [55.0, 58.0, 60.0, 63.0], [58.0, 63.0, 65.0, 67.0], [56.0, 60.0, 63.0, 65.0], [55.0, 58.0, 60.0, 63.0]
+    [56.0, 60.0, 63.0, 65.0], [56.0, 60.0, 61.0, 65.0], [59.0, 63.0, 65.0, 67.0], [52.0, 58.0, 63.0, 68.0]
+]
+/// Fifth and seventh over each bass note, for the bass line.
+const FIFTH: [f32; 16] = [7.0, 7.0, 7.0, 6.0, 7.0, 7.0, 6.0, 7.0, 7.0, 8.0, 7.0, 9.0, 7.0, 7.0, 6.0, 8.0]
+const SEVENTH: [f32; 16] = [10.0, 9.0, 11.0, 11.0, 10.0, 10.0, 10.0, 10.0, 11.0, 12.0, 10.0, 9.0, 11.0, 10.0, 10.0, 10.0]
+/// The tune: (sixteenth, note, length in sixteenths, level).
+const TUNE: [(u64, f32, u64, f32); 53] = [
+    (0, 72.0, 3, 1.0), (3, 73.0, 3, 0.90), (6, 67.0, 4, 1.0), (10, 68.0, 6, 0.85), (16, 65.0, 3, 0.90), (19, 67.0, 3, 0.85), (22, 60.0, 8, 1.0)
+    (32, 72.0, 3, 1.0), (35, 73.0, 3, 0.90), (38, 67.0, 4, 1.0), (42, 68.0, 6, 0.85), (48, 72.0, 3, 0.90), (51, 75.0, 3, 0.90), (54, 79.0, 8, 1.0)
+    (64, 77.0, 3, 1.0), (67, 78.0, 3, 0.95), (70, 72.0, 4, 1.0), (74, 73.0, 6, 0.85), (80, 70.0, 3, 0.90), (83, 72.0, 3, 0.85), (86, 65.0, 8, 1.0)
+    (96, 70.0, 3, 0.85), (99, 73.0, 3, 0.90), (102, 77.0, 4, 1.0), (106, 76.0, 6, 0.95), (112, 73.0, 3, 0.90), (115, 72.0, 3, 0.85), (118, 70.0, 2, 0.80), (120, 67.0, 2, 0.80), (122, 64.0, 5, 0.95)
+    (128, 75.0, 6, 0.90), (134, 72.0, 2, 0.75), (136, 70.0, 8, 0.90), (144, 79.0, 6, 1.0), (150, 77.0, 2, 0.80), (152, 75.0, 7, 0.90)
+    (160, 72.0, 3, 0.95), (163, 73.0, 3, 0.90), (166, 67.0, 4, 1.0), (170, 68.0, 6, 0.80), (176, 67.0, 3, 0.95), (179, 68.0, 3, 0.85), (182, 62.0, 4, 1.0), (186, 63.0, 6, 0.80)
+    (192, 65.0, 3, 0.85), (195, 68.0, 3, 0.85), (198, 72.0, 4, 0.90), (202, 75.0, 6, 0.90), (208, 73.0, 3, 0.90), (211, 77.0, 3, 0.95), (214, 80.0, 4, 1.0), (218, 84.0, 9, 1.0)
+    (232, 79.0, 7, 0.90)
+]
+/// The last bar runs back down to the theme.
+const FALL: [(u64, f32, u64, f32); 6] = [(240, 76.0, 4, 1.0), (244, 75.0, 3, 0.90), (247, 73.0, 3, 0.90), (250, 70.0, 2, 0.85), (252, 67.0, 2, 0.85), (254, 64.0, 2, 0.90)]
+
+// ── the kit ─────────────────────────────────────────────────────────────────────────────────────────
+/// A drum is built with the same layers as an effect, once, then stamped wherever it plays.
+fn drum(secs: f32, seed: u32) -> Take { let n = frames(secs); Take { o: Vec.filled(n, 0.0), n, z: noise(20000 + seed) } }
+fn Take.close(mut s: Take, g: f32) { s.finish(g) }
+fn kick() -> Take {
+    let s = drum(0.40, 1)
+    s.crack(0.0, 0.00022, 0.30)
+    s.thump(Thump { hz: 47.0, lift: 4.2, drop: 0.019, att: 0.0008, tau: 0.125, drive: 2.2, g: 1.0 })
+    s.thump(Thump { hz: 140.0, lift: 5.0, drop: 0.0035, att: 0.0004, tau: 0.014, drive: 1.2, g: 0.36 })
+    s.burst(Burst { hz: 3300.0, q: 0.9, tau: 0.0028, g: 0.16 })
+    s.drive(1.5)
+    s.close(1.0)
+    s
+}
+fn clap(seed: u32) -> Take {
+    let s = drum(0.34, 10 + seed)
+    for k in 0..3 { s.burst(Burst { at: k.to_f32() * 0.0105, hz: 1500.0, q: 1.1, tau: 0.0050, g: 0.75 }) }
+    s.burst(Burst { at: 0.031, hz: 1450.0, to: 1150.0, glide: 0.05, q: 1.0, tau: 0.060, g: 0.80 })
+    s.burst(Burst { at: 0.031, pass: 2, hz: 4200.0, tau: 0.045, g: 0.20 })
+    s.struck(0.031, 187.0, [1.0, 1.72, 2.4], 0.045, 0.4, 0.30)
+    s.room(0.9, 0.45, 4200.0, 0.22)
+    s.close(1.0)
+    s
+}
+fn hat(seed: u32, tau: f32) -> Take {
+    let s = drum(tau * 6.0 + 0.02, 30 + seed)
+    s.burst(Burst { pass: 2, hz: 7600.0, q: 0.8, att: 0.0006, tau, g: 0.8 })
+    s.struck(0.0, 5230.0, [1.0, 1.32, 1.61, 1.94, 2.37], tau * 0.8, 0.1, 0.10)
+    s.close(1.0)
+    s
+}
+fn shaker(seed: u32) -> Take { let s = drum(0.10, 50 + seed); s.burst(Burst { hz: 6200.0, q: 0.8, att: 0.014, tau: 0.018, g: 1.0 }); s.close(1.0); s }
+fn cymbal(seed: u32, secs: f32, tau: f32, bell: f32) -> Take {
+    let s = drum(secs, 60 + seed)
+    s.burst(Burst { pass: 2, hz: 5200.0, q: 0.7, att: 0.0010, tau, g: 0.55 })
+    s.burst(Burst { hz: 3400.0, q: 0.6, tau: tau * 0.4, g: 0.35 })
+    s.struck(0.0, 2870.0, [1.0, 1.21, 1.47, 1.79, 2.06, 2.43, 2.88, 3.31, 3.77], tau * 1.3, 0.05, 0.085 * bell)
+    s.close(1.0)
+    s
+}
+fn rim(seed: u32) -> Take { let s = drum(0.09, 80 + seed); s.struck(0.0, 1720.0, [1.0, 1.49, 2.31], 0.011, 0.4, 0.7); s.burst(Burst { hz: 3000.0, tau: 0.002, g: 0.4 }); s.struck(0.0, 430.0, [1.0], 0.018, 0.0, 0.4); s.close(1.0); s }
+fn tom(hz: f32, seed: u32) -> Take { let s = drum(0.42, 90 + seed); s.thump(Thump { hz, lift: 0.8, drop: 0.030, tau: 0.110, drive: 1.6, g: 1.0 }); s.burst(Burst { hz: hz * 6.0, q: 0.8, tau: 0.012, g: 0.4 }); s.struck(0.0, hz * 1.59, [1.0, 1.42], 0.05, 0.3, 0.2); s.room(0.9, 0.4, 2400.0, 0.2); s.close(1.0); s }
+/// Struck and left alone, then played backwards.
+fn swell(secs: f32) -> Vec<f32> { let s = cymbal(9, secs, secs * 0.30, 0.5); let o: Vec<f32> = Vec.filled(s.n, 0.0); for i in 0..s.n { o[i] = s.o[s.n - 1 - i] }; o }
+
+// ── stems ───────────────────────────────────────────────────────────────────────────────────────────
+/// Kick, and a sub that breathes in between.
+fn stem_pulse() -> Loop {
+    let b = Loop.new(loop_len())
+    let k = kick()
+    for bar in 0..BARS {
+        for q in 0..4 {
+            // The floor drops out for a beat before each half.
+            if (bar == 7 || bar == 15) && q == 3 { continue }
+            b.stamp(at(bar * 16 + q * 4), k.o, if q == 0 { 0.80 } else { 0.76 }, 0.0)
+        }
+        if bar % 4 == 1 { b.stamp(at(bar * 16 + 15), k.o, 0.36, 0.0) }
+        if bar % 4 == 3 && bar % 8 != 7 { b.stamp(at(bar * 16 + 10), k.o, 0.42, 0.0) }
+    }
+    let o = Osc {}
+    let o2 = Osc {}
+    for bar in 0..BARS {
+        // Kept between 38 and 74 Hz, where a sub is felt.
+        let n = ROOT[bar] - 12.0
+        let d = note(if n < 27.0 { n + 12.0 } else { n })
+        let next = ROOT[(bar + 1) % BARS] - 12.0
+        let d2 = note(if next < 27.0 { next + 12.0 } else { next })
+        for i in 0..BAR {
+            let ph = i % 21000
+            let t = ph.to_f32() / SR
+            let beat = i / 21000
+            let quiet = (bar == 7 || bar == 15) && beat == 3
+            let duck = if t < 0.035 { 0.0 } else { 1.0 - fall(t - 0.035, 0.060) }
+            // Two short notes and a long one: it dances with the kick instead of sitting under it.
+            let edge = least((21000 - ph).to_f32() / 700.0, 1.0)
+            let up = if quiet { fall(t, 0.09) * least(t * 200.0, 1.0) } else { duck }
+            let push = beat == 3 && ph > 15750 + SWING
+            let v = o.sin(if push { d2 } else { d })
+            let w = o2.sin(if push { d2 * 2.0 } else { d * 2.0 })
+            let y = soft((v + w * 0.10) * 1.5) * up * edge * 0.44
+            b.l[bar * BAR + i] += y
+            b.r[bar * BAR + i] += y
+        }
+    }
+    b.finish(0.92, 1.05)
+    b
+}
+/// Is this the second half of the form?
+fn late(s: u64) -> bool { s >= 128 }
+/// Claps, hats, a jazz ride for the second half, and a fill every fourth bar.
+fn stem_perc() -> Loop {
+    let b = Loop.new(loop_len())
+    let claps = [clap(0), clap(1), clap(2), clap(3)]
+    let hats = [hat(0, 0.013), hat(1, 0.013), hat(2, 0.015), hat(3, 0.017), hat(4, 0.012)]
+    let opens = [hat(7, 0.062), hat(8, 0.062)]
+    let shakes = [shaker(0), shaker(1), shaker(2)]
+    let rides = [cymbal(0, 0.60, 0.13, 0.75), cymbal(1, 0.60, 0.12, 0.60), cymbal(2, 0.60, 0.13, 0.85)]
+    let rims = [rim(0), rim(1)]
+    let toms = [tom(98.0, 0), tom(123.5, 1), tom(155.6, 2), tom(196.0, 3)]
+    for s in 0..256 {
+        let k = s % 16
+        let bar = s / 16
+        let j = s % 5
+        if k == 4 || k == 12 { let a = (s / 8) % 4; b.stamp(at(s), claps[a].o, 0.32, -0.55); b.stamp(at(s) + 60, claps[(a + 1) % 4].o, 0.32, 0.55) }
+        // Hats lean on the off-beat; the quiet ones move about.
+        let v: f32 = [0.13_f32, 0.055, 0.085, 0.065, 0.10, 0.055, 0.085, 0.075][s % 8]
+        b.stamp(at(s) + (s * 37) % 90, hats[j].o, v, if s % 3 == 0 { -0.40 } else if s % 3 == 1 { 0.35 } else { 0.10 })
+        if k % 4 == 2 { b.stamp(at(s), opens[(s / 4) % 2].o, 0.165, 0.18) }
+        b.stamp(at(s) - (if s % 2 == 0 && s > 0 { 180 } else { 0 }), shakes[s % 3].o, if k % 4 == 3 { 0.10 } else { 0.055 }, -0.60)
+        // Rim clicks in threes against the four.
+        if !late(s) && (s % 32 == 3 || s % 32 == 6 || s % 32 == 14 || s % 32 == 19 || s % 32 == 22 || s % 32 == 27) { b.stamp(at(s), rims[s % 2].o, 0.13, -0.35) }
+        if late(s) && (k == 0 || k == 4 || k == 7 || k == 8 || k == 12 || k == 15) { b.stamp(at(s), rides[s % 3].o, if k == 7 || k == 15 { 0.10 } else { 0.155 }, 0.45) }
+        // Fills: ghosts, then a roll down the toms into each new half.
+        if bar % 4 == 3 && bar % 8 != 7 && (k == 13 || k == 14 || k == 15) { b.stamp(at(s), claps[k % 4].o, 0.08 + 0.05 * (k - 13).to_f32(), 0.0) }
+        if bar % 8 == 7 && k >= 10 { let t = 3 - ((k - 10) / 2) % 4; b.stamp(at(s), toms[t].o, 0.26 + 0.035 * (k - 10).to_f32(), 0.45 - 0.22 * (k - 10).to_f32()); if k >= 12 { b.stamp(at(s) + STEP / 2, toms[t].o, 0.16, 0.35 - 0.2 * (k - 10).to_f32()) } }
+    }
+    let up = swell(1.90)
+    let wash = cymbal(4, 2.4, 0.55, 0.9)
+    let wash2 = cymbal(5, 2.4, 0.60, 0.9)
+    for q in [0u64, 128] { b.stamp(q * STEP, wash.o, 0.17, -0.5); b.stamp(q * STEP, wash2.o, 0.17, 0.5); b.stamp(q * STEP + loop_len() - up.len(), up, 0.20, 0.0) }
+    // Hats need no more top than this.
+    for c in 0..2 { let f = svf(13000.0, 0.62); let g = svf(14500.0, 0.8); for j in 0..b.n + 2000 { let i = (j + b.n - 2000) % b.n; let x = if c == 0 { b.l[i] } else { b.r[i] }; let y = g.run(f.run(x)); if j >= 2000 { if c == 0 { b.l[i] = y } else { b.r[i] = y } } } }
+    b.hall(0.9, 0.50, 0.020)
+    b.finish(2.3, 2.2)
+    b
+}
+/// (sixteenth, which note, length, level). Notes: 0 root, 1 octave, 2 fifth, 3 seventh, 4 a step under the next root, 5 a step over it.
+const LINE: [(u64, u32, f32, f32); 17] = [
+    (0, 0, 1.9, 1.0), (3, 0, 0.8, 0.70), (6, 1, 1.4, 0.95), (9, 0, 0.7, 0.62), (10, 2, 1.0, 0.85), (11, 3, 0.9, 0.80), (14, 4, 1.5, 0.95)
+    (16, 0, 1.4, 1.0), (18, 0, 0.7, 0.60), (19, 1, 1.2, 0.95), (21, 3, 0.8, 0.70), (22, 2, 1.6, 0.90), (25, 0, 0.7, 0.62), (26, 1, 1.1, 0.88), (27, 2, 0.8, 0.70), (29, 3, 0.8, 0.78), (30, 5, 1.6, 0.95)
+]
+fn bass_notes(mut b: Loop, bars: u64, g: f32) {
+    let f = svf(200.0, 1.6)
+    let f2 = svf(200.0, 0.8)
+    let v: Vec<f32> = Vec.filled(20000, 0.0)
+    for s in 0..bars * 16 {
+        let bar = s / 16
+        for q in LINE {
+            if q.0 != s % 32 { continue }
+            let to = ROOT[(bar + 1) % BARS]
+            let n = match q.1 { 0 => ROOT[bar], 1 => ROOT[bar] + 12.0, 2 => ROOT[bar] + FIFTH[bar], 3 => ROOT[bar] + SEVENTH[bar], 4 => to - 1.0, _ => to + 1.0 }
+            let d = note(n)
+            let m = (q.2 * STEP.to_f32()).to_u64()
+            let hold = m - fewer(m / 3, 900)
+            let a = Osc { p: 0.12 }
+            let c = Osc { p: 0.45 }
+            let u = Osc {}
+            // The filter opens a little further through each eight bars, then starts again.
+            let open = (420.0 + 900.0 * q.3 * (0.55 + 0.45 * turn((s.to_f32() / 128.0 + 0.75) % 1.0)))
+            for i in 0..m {
+                let t = i.to_f32() / SR
+                if i % 16 == 0 { let e = fall(t, 0.070); f.tune(110.0 + n * 1.5 + open * e, 1.5); f2.tune(260.0 + n * 2.0 + open * 1.9 * e, 0.75) }
+                let x = a.saw(d) * 0.55 + c.pulse(d * 1.0035, 0.36) * 0.40 + u.sin(d) * 0.50
+                let y = f2.run(soft(f.run(x) * 1.7))
+                let e = least(t * 420.0, 1.0) * (if i > hold { let k = (m - i).to_f32() / (m - hold).to_f32(); k * k } else { 1.0 }) * (0.62 + 0.38 * fall(t, 0.10))
+                v[i] = soft(y * 1.3) * e * q.3
+            }
+            b.stamp(at(s), v[0..m], g, 0.0)
+        }
+    }
+}
+fn stem_bass() -> Loop {
+    let b = Loop.new(loop_len())
+    bass_notes(mut b, BARS, 0.52)
+    // The sub belongs to the kick stem. What is left of the bottom here stays out of its way, and the top gets some width.
+    let h = svf(62.0, 0.75)
+    let top = svf(700.0, 0.7)
+    let d: Vec<f32> = Vec.filled(530, 0.0)
+    for j in 0..b.n + 4000 {
+        let i = (j + b.n - 4000) % b.n
+        let _ = h.run(b.l[i])
+        let _ = top.run(h.hi)
+        let was = d[j % 530]
+        d[j % 530] = top.hi
+        if j >= 4000 { b.l[i] = h.hi + was * 0.35; b.r[i] = h.hi - was * 0.35 }
+    }
+    b.finish(1.0, 1.1)
+    b
+}
+/// One vibraphone bar: the note, its fourth harmonic and the knock of the mallet.
+fn vibes(mut v: [f32], n: f32, tau: f32) {
+    let hz = midi(n)
+    for i in 0..v.len() { v[i] = 0.0 }
+    ping(mut v, 0, hz, tau, 0.62)
+    ping(mut v, 0, hz * 1.0012, tau * 0.8, 0.24)
+    ping(mut v, 0, hz * 2.0, tau * 0.35, 0.13)
+    ping(mut v, 0, hz * 3.98, tau * 0.22, 0.20)
+    ping(mut v, 0, hz * 9.6, 0.016, 0.10)
+    // A soft start, and an edge of plucked string so it reads in a fight.
+    let p = Osc {}
+    let f = svf(2000.0, 1.0)
+    for i in 0..fewer(v.len(), 9000) { let t = i.to_f32() / SR; if i % 16 == 0 { f.tune(hz * 1.2 + 3000.0 * fall(t, 0.035), 1.1) }; v[i] = v[i] * least(i.to_f32() / 50.0, 1.0) + f.run(p.pulse(hz / SR, 0.28)) * fall(t, 0.050) * least(t * 700.0, 1.0) * 0.20 * least((9000 - i).to_f32() / 900.0, 1.0) }
+    let m = v.len()
+    for i in m - 1500..m { v[i] = v[i] * (m - i).to_f32() / 1500.0 }
+}
+const FILLER: [u64; 16] = [0, 2, 3, 1, 2, 0, 3, 2, 1, 3, 0, 2, 3, 1, 2, 3]
+fn stem_arp() -> Loop {
+    let b = Loop.new(loop_len())
+    let v: Vec<f32> = Vec.filled(26000, 0.0)
+    let said: [f32; 256] = [0.0; 256]
+    let level: [f32; 256] = [0.0; 256]
+    for q in TUNE { said[q.0] = q.1; level[q.0] = q.3 }
+    for q in FALL { said[q.0] = q.1; level[q.0] = q.3 }
+    for s in 0..256 {
+        let k = s % 16
+        // The theme rings out on top; chord tones run quietly underneath it.
+        if said[s] > 0.0 { vibes(mut v, said[s] + (if said[s] > 79.0 { 0.0 } else { 12.0 }), 0.34); b.stamp(at(s), v, 0.40 * level[s], if (s / 2) % 2 == 0 { -0.22 } else { 0.22 }) }
+        else {
+            if k == 5 || k == 11 || k == 13 { continue }
+            let n = CHORD[s / 16][FILLER[(s * (if late(s) { 5 } else { 1 })) % 16]] + (if k > 7 && s % 32 > 15 { 12.0 } else { 0.0 })
+            vibes(mut v[0..17000], n, 0.16)
+            b.stamp(at(s) + (s * 53) % 110, v[0..17000], if k % 4 == 0 { 0.19 } else { 0.13 }, if s % 2 == 0 { -0.62 } else { 0.62 })
+        }
+    }
+    b.echo(STEP * 3, 0.40, 0.34, 3200.0)
+    b.hall(1.9, 0.34, 0.026)
+    b.finish(1.0, 1.0)
+    b
+}
+/// Everything leans back when the kick lands.
+fn Loop.pump(mut b: Loop, depth: f32) {
+    let g: Vec<f32> = Vec.filled(21000, 0.0)
+    for i in 0..21000 { let t = i.to_f32() / SR; g[i] = 1.0 - depth * (if t < 0.004 { t / 0.004 } else { fall(t - 0.004, 0.120) }) * least((21000 - i).to_f32() / 600.0, 1.0) }
+    for i in 0..b.n { let k = g[i % 21000]; b.l[i] = b.l[i] * k; b.r[i] = b.r[i] * k }
+}
+/// Warm strings, and very quietly over them a muted horn playing the theme at half speed.
+fn stem_pad() -> Loop {
+    let b = Loop.new(loop_len())
+    let over: u64 = 15000
+    let v: Vec<f32> = Vec.filled(BAR + over, 0.0)
+    for bar in 0..BARS {
+        for k in 0..4 {
+            // A note both chords share is held across the bar line.
+            let n = CHORD[bar][k]
+            for d in 0..3 {
+                let o = Osc { p: (0.21 * d.to_f32() + 0.13 * k.to_f32() + 0.07 * bar.to_f32()) % 1.0 }
+                let f = note(n) * (1.0 + (d.to_f32() - 1.0) * 0.0058)
+                for i in 0..v.len() { v[i] = o.saw(f) * least(least(i.to_f32() / over.to_f32(), (v.len() - i).to_f32() / over.to_f32()), 1.0) }
+                b.stamp(bar * BAR + b.n - over / 2, v, 0.075, [-0.85_f32, 0.0, 0.85][d])
+            }
+        }
+    }
+    // One slow filter over the lot. Its sweep fits the loop exactly.
+    for c in 0..2 {
+        let f = svf(600.0, 0.8)
+        let g = svf(600.0, 0.6)
+        let h = svf(190.0, 0.7)
+        for j in 0..b.n + 8000 {
+            let i = (j + b.n - 8000) % b.n
+            if j % 32 == 0 { let t = i.to_f32() / b.n.to_f32(); let hz = 860.0 + 330.0 * turn((t * 4.0 + 0.7 + c.to_f32() * 0.08) % 1.0) + 170.0 * turn((t + 0.6) % 1.0); f.tune(hz, 0.8); g.tune(hz * 1.9, 0.6) }
+            let _ = h.run(g.run(f.run(if c == 0 { b.l[i] } else { b.r[i] })))
+            if j >= 8000 { if c == 0 { b.l[i] = h.hi } else { b.r[i] = h.hi } }
+        }
+    }
+    b.pump(0.34)
+    // The horn: bars 1 to 4 and 9 to 12.
+    let last: f32 = 72.0
+    let w: Vec<f32> = Vec.filled(BAR * 2, 0.0)
+    for half in 0..2 { for q in [(0u64, 72.0_f32, 6u64), (6, 73.0, 6), (12, 67.0, 8), (20, 68.0, 11), (32, 65.0, 6), (38, 67.0, 6), (44, 60.0, 18)] {
+        if half == 1 && q.0 > 20 { continue }
+        let m = q.2 * STEP
+        let a = Osc {}
+        let c = Osc { p: 0.3 }
+        let f = svf(900.0, 0.8)
+        let z = noise(q.0.to_u32() + 5)
+        let br = svf(1500.0, 1.2)
+        for i in 0..m {
+            let t = i.to_f32() / SR
+            let n = blend(q.1, last, fall(t, 0.030))
+            let vib = 1.0 + 0.0050 * turn((t * 5.1) % 1.0) * (1.0 - fall(t, 0.45))
+            if i % 16 == 0 { f.tune(700.0 + 900.0 * least(t * 5.0, 1.0) * (0.6 + 0.4 * fall(t, 0.6)), 0.9) }
+            let d = note(n) * vib
+            let _ = br.run(z.next())
+            w[i] = (f.run(a.saw(d) * 0.55 + c.sin(d) * 0.55) + br.bp * 0.05) * least(least(t * 22.0, (m - i).to_f32() / 2600.0), 1.0)
+        }
+        b.stamp(half * 128 * STEP + q.0 * STEP, w[0..m], 0.105, 0.12)
+        last = q.1
+    } }
+    b.hall(2.8, 0.30, 0.034)
+    b.finish(1.0, 1.0)
+    b
+}
+/// Lead horn: three saws, bent into each note, through a closing filter and a mute. Then the section answers it.
+fn stem_lead() -> Loop {
+    let b = Loop.new(loop_len())
+    let v: Vec<f32> = Vec.filled(STEP * 10, 0.0)
+    let last: f32 = 70.0
+    let ended: u64 = 0
+    let all: Vec<(u64, f32, u64, f32)> = []
+    for q in TUNE { all.push(q) }
+    for q in FALL { all.push(q) }
+    for q in all {
+        let m = q.2 * STEP - STEP / 5
+        let a = Osc {}
+        let c = Osc { p: 0.5 }
+        let d = Osc { p: 0.2 }
+        let f = svf(900.0, 1.0)
+        let mute = svf(1450.0, 1.5)
+        let g = svf(5200.0, 0.7)
+        // Slurred when it follows straight on; scooped from below when it does not.
+        let from = if q.0 == ended { last } else { q.1 - 1.6 }
+        let z = noise(q.0.to_u32() + 77)
+        for i in 0..m {
+            let t = i.to_f32() / SR
+            let n = blend(q.1, from, fall(t, 0.020))
+            let vib = 1.0 + 0.0065 * turn((t * 5.6) % 1.0) * (1.0 - fall(t, 0.30))
+            let hz = note(n) * vib
+            if i % 16 == 0 { f.tune(620.0 + (1500.0 + 2400.0 * q.3) * (0.42 + 0.58 * fall(t, 0.14)) * (1.0 - fall(t, 0.010)), 1.05) }
+            let x = a.saw(hz) + c.saw(hz * 1.0062) * 0.8 + d.saw(hz * 0.4985) * 0.55
+            let y = f.run(x * 0.5)
+            let _ = mute.run(y)
+            let w = soft((y * 0.65 + mute.bp * 0.85) * 1.7) + z.next() * 0.035 * fall(t, 0.018)
+            v[i] = g.run(w) * least(least(t * 260.0, (m - i).to_f32() / 1100.0), 1.0) * (0.80 + 0.20 * fall(t, 0.12)) * q.3
+        }
+        b.stamp(at(q.0), v[0..m], 0.33, -0.06)
+        last = q.1
+        ended = q.0 + q.2
+    }
+    // Section stabs fall in the gaps.
+    for s in 0..256 {
+        let k = s % 32
+        let hit = if late(s) { k == 6 || k == 14 || k == 22 || k == 27 || k == 30 } else { k == 13 || k == 28 || k == 31 }
+        if !hit { continue }
+        let c = CHORD[(if k % 16 >= 14 { s / 16 + 1 } else { s / 16 }) % BARS]
+        let t = drum(0.24, 0)
+        t.brass(0.0, 0.17, [c[0], c[1], c[2], c[3]], 3000.0, 0.8)
+        b.stamp(at(s), t.o, 0.30, -0.45)
+        let u = drum(0.24, 0)
+        u.brass(0.0, 0.17, [c[1] + 12.0, c[3], c[2]], 3300.0, 0.7)
+        b.stamp(at(s) + 130, u.o, 0.24, 0.55)
+    }
+    b.echo(STEP * 3, 0.32, 0.20, 2600.0)
+    b.hall(1.8, 0.32, 0.022)
+    b.finish(1.0, 1.05)
+    b
+}
+/// Outside: rain, distance, a neon tube, and the club heard through a wall. Eight bars.
+fn stem_street() -> Loop {
+    let b = Loop.new(BAR * 8)
+    let k = kick()
+    for q in 0..32 { b.stamp(q * STEP * 4, k.o, 0.62, 0.0) }
+    bass_notes(mut b, 8, 0.50)
+    for c in 0..2 { let f = svf(125.0, 0.9); let g = svf(190.0, 0.6); for j in 0..b.n + 8000 { let i = (j + b.n - 8000) % b.n; let y = g.run(f.run(if c == 0 { b.l[i] } else { b.r[i] })); if j >= 8000 { if c == 0 { b.l[i] = y } else { b.r[i] = y } } } }
+    b.hall(1.4, 0.5, 0.010)
+    // Rain: a wash that drifts, over the patter close by. The ends are crossfaded because noise has no memory.
+    let over: u64 = 30000
+    for c in 0..2 {
+        let z = noise(4242 + c.to_u32())
+        let a = svf(1100.0, 0.5)
+        let d = svf(5200.0, 0.5)
+        let far = svf(210.0, 0.5)
+        let rain: Vec<f32> = Vec.filled(b.n + over, 0.0)
+        for i in 0..rain.len() {
+            let t = i.to_f32() / b.n.to_f32()
+            let x = z.next()
+            let _ = d.run(x)
+            let _ = a.run(x)
+            let _ = far.run(z.next())
+            let gust = 0.72 + 0.28 * turn((t * 2.0 + 0.3 * c.to_f32()) % 1.0)
+            let car = 0.5 + 0.5 * turn((t + 0.55 + 0.03 * c.to_f32()) % 1.0)
+            rain[i] = (a.bp * 0.060 + d.bp * 0.085 * gust) * gust + far.lo * 0.30 * car * car * car
+        }
+        for i in 0..b.n { let y = if i < over { let u = i.to_f32() / over.to_f32(); rain[i] * u.sqrt() + rain[b.n + i] * (1.0 - u).sqrt() } else { rain[i] }; if c == 0 { b.l[i] += y } else { b.r[i] += y } }
+    }
+    let z = noise(515)
+    let one: Vec<f32> = Vec.filled(3000, 0.0)
+    for k in 0..420 {
+        // Drops on awning, glass and tin.
+        for i in 0..one.len() { one[i] = 0.0 }
+        let near = z.range(0.0, 1.0)
+        let hz = z.range(900.0, 4800.0)
+        ping(mut one, 0, hz, z.range(0.0015, 0.0080), 1.0)
+        ping(mut one, 0, hz * 1.73, 0.0018, 0.5)
+        b.stamp((z.range(0.0, 0.9999) * b.n.to_f32()).to_u64(), one, 0.015 + 0.075 * near * near * near * near, z.range(-0.9, 0.9))
+        let _ = k
+    }
+    // A gutter that drips in time, more or less.
+    for q in 0..8 { let t = drum(0.16, 200 + q.to_u32()); t.bubble(0.0, 620.0 + 90.0 * (q % 3).to_f32(), 0.5); b.stamp(at(q * 16 + 10 + q % 3), t.o, 0.20, 0.65) }
+    for i in 0..b.n {
+        // The neon sign: whole cycles per loop, so it never jumps.
+        let t = i.to_f64() / b.n.to_f64()
+        let a = turn((t * 1829.0 % 1.0).to_f32())
+        let c = turn((t * 5487.0 % 1.0).to_f32())
+        let flick = 0.6 + 0.4 * turn((t * 7.0 % 1.0).to_f32())
+        let y = (a * 0.5 + c * 0.35 + a * c * 0.4) * 0.0065 * flick
+        b.l[i] += y * 1.4
+        b.r[i] += y * 0.6
+    }
+    b.finish(1.0, 1.0)
+    b
+}
+/// A plucked string: noise going round a loop one note long, losing its edge as it goes.
+fn pluck(mut v: [f32], n: f32, keep: f32) {
+    let len = SR / midi(n) - 0.5
+    let k = len.floor()
+    let f = len - k
+    let m = k.to_u64()
+    let c = (1.0 - f) / (1.0 + f)
+    let q: Vec<f32> = Vec.filled(m, 0.0)
+    let z = noise(3)
+    for i in 0..m { q[i] = z.next() }
+    // Plucked a seventh of the way along, like a harpsichord's jack.
+    let w: Vec<f32> = Vec.filled(m, 0.0)
+    let s: f32 = 0.0
+    for i in 0..m { w[i] = q[i] - q[(i + m - m / 7) % m]; s += w[i] }
+    for i in 0..m { q[i] = w[i] - s / m.to_f32() }
+    let x1: f32 = 0.0
+    let y1: f32 = 0.0
+    let p: u64 = 0
+    let was = q[m - 1]
+    for i in 0..v.len() {
+        let x = q[p]
+        v[i] = x
+        let a = (x * 0.62 + was * 0.38) * keep
+        was = x
+        let y = c * a + x1 - c * y1
+        x1 = a
+        y1 = y
+        q[p] = y
+        p += 1
+        if p == m { p = 0 }
+    }
+    let e = v.len()
+    for i in e - 2000..e { v[i] = v[i] * (e - i).to_f32() / 2000.0 }
+    for i in 0..30 { v[i] = v[i] * i.to_f32() / 30.0 }
+}
+/// The Maitre: a harpsichord counting threes across the four, a choir that opens its mouth, and drums under the floor.
+fn stem_boss() -> Loop {
+    let b = Loop.new(loop_len())
+    // Choir first, so the drums and strings can share its hall.
+    let over: u64 = 12000
+    let v: Vec<f32> = Vec.filled(BAR + over, 0.0)
+    for bar in 0..BARS {
+        let c = CHORD[bar]
+        for q in [(ROOT[bar] + 12.0, 0.0_f32), (c[0], -0.7), (c[1], 0.7), (c[3], -0.2)] {
+            for d in 0..2 {
+                let o = Osc { p: (0.37 * d.to_f32() + 0.19 * q.0) % 1.0 }
+                let f = note(q.0) * (if d == 0 { 0.9963 } else { 1.0041 })
+                for i in 0..v.len() { let t = i.to_f32() / SR; v[i] = o.saw(f * (1.0 + 0.0035 * turn((t * (4.7 + 0.6 * d.to_f32())) % 1.0))) * least(least(i.to_f32() / over.to_f32(), (v.len() - i).to_f32() / over.to_f32()), 1.0) }
+                b.stamp(bar * BAR + b.n - over / 2, v, 0.13, q.1 + (if d == 0 { -0.25 } else { 0.25 }))
+            }
+        }
+    }
+    for c in 0..2 {
+        let f1 = svf(450.0, 5.0)
+        let f2 = svf(900.0, 6.0)
+        let f3 = svf(2600.0, 7.0)
+        for j in 0..b.n + 8000 {
+            let i = (j + b.n - 8000) % b.n
+            if j % 32 == 0 {
+                // From "oo" to "ah" and back every two bars.
+                let t = (i % (BAR * 2)).to_f32() / (BAR * 2).to_f32()
+                let a = 0.5 - 0.5 * turn((t + 0.25) % 1.0)
+                f1.tune(330.0 + 380.0 * a, 4.0)
+                f2.tune(760.0 + 400.0 * a, 5.0)
+                f3.tune(2450.0 + 200.0 * a, 6.0)
+            }
+            let x = if c == 0 { b.l[i] } else { b.r[i] }
+            let _ = f1.run(x)
+            let _ = f2.run(x)
+            let _ = f3.run(x)
+            if j >= 8000 { let y = f1.bp * 1.5 + f2.bp * 1.1 + f3.bp * 0.7 + x * 0.05; if c == 0 { b.l[i] = y } else { b.r[i] = y } }
+        }
+    }
+    b.pump(0.30)
+    // Harpsichord. Up the chord and back in groups of three.
+    let w: Vec<f32> = Vec.filled(20000, 0.0)
+    for s in 0..256 {
+        if s % 16 == 15 { continue }
+        let c = CHORD[s / 16]
+        let i = [0u64, 2, 3, 1, 3, 2][s % 6]
+        let up: f32 = if s % 3 == 0 { 24.0 } else { 12.0 }
+        pluck(mut w, c[i] + up, 0.9945)
+        b.stamp(at(s), w, if s % 3 == 0 { 0.125 } else { 0.080 }, if s % 3 == 0 { 0.35 } else if s % 3 == 1 { -0.45 } else { 0.05 })
+    }
+    // Drums: three, three, two, and an answer.
+    let low = tom(65.4, 40)
+    let high = tom(87.3, 41)
+    let floor = tom(43.65, 42)
+    for bar in 0..BARS {
+        for q in [(0u64, 0.55_f32), (3, 0.36), (6, 0.46), (11, 0.34), (14, 0.50)] { let s = bar * 16 + q.0; if bar % 2 == 0 || q.0 != 3 { b.stamp(at(s), if q.0 == 11 || q.0 == 14 { high.o } else { low.o }, q.1, 0.0) } }
+        if bar % 4 == 0 {
+            b.stamp(bar * BAR, floor.o, 0.80, 0.0)
+            let t = drum(2.2, 300)
+            t.brass(0.0, 2.0, [ROOT[bar], ROOT[bar] + 7.0, ROOT[bar] + 12.0, ROOT[bar] + 18.0], 1150.0, 1.0)
+            b.stamp(bar * BAR, t.o, 0.34, 0.0)
+        }
+        if bar % 4 == 3 { for k in 0..6 { b.stamp(at(bar * 16 + 10 + k), low.o, 0.16 + 0.07 * k.to_f32(), 0.0) } }
+    }
+    b.hall(2.4, 0.34, 0.022)
+    b.finish(1.0, 1.1)
+    b
+}
+pub const STEMS: u32 = 8
+pub fn stem(id: u32) -> Loop {
+    match id { 0 => stem_pulse(), 1 => stem_perc(), 2 => stem_bass(), 3 => stem_arp(), 4 => stem_pad(), 5 => stem_lead(), 6 => stem_street(), _ => stem_boss() }
+}

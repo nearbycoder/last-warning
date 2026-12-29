@@ -1,0 +1,82 @@
+/// Signed-distance vocabulary shared by the character and prop sculpts.
+namespace lw_assets
+
+pub fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+pub fn mirror(p: bloodshot.V3) -> bloodshot.V3 { v(p.x.abs(), p.y, p.z) }
+pub fn sat(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+pub fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn ramp(a: f32, b: f32, x: f32) -> f32 { let t = sat((x - a) / (b - a)); t * t * (3.0 - 2.0 * t) }
+pub fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+pub fn smin(a: f32, b: f32, k: f32) -> f32 { bloodshot.sdf_smin_quad(a, b, k) }
+pub fn smax(a: f32, b: f32, k: f32) -> f32 { bloodshot.sdf_smax_quad(a, b, k) }
+
+pub fn seg_dist(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3) -> f32 {
+    let ba = b.sub(a)
+    let t = sat(p.sub(a).dot(ba) / fmax(ba.dot(ba), 0.000001))
+    p.sub(a.add(ba.mul(t))).length()
+}
+/// Capsule whose radius runs from `ra` at `a` to `rb` at `b`.
+pub fn cone(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, ra: f32, rb: f32) -> f32 {
+    let ba = b.sub(a)
+    let t = sat(p.sub(a).dot(ba) / fmax(ba.dot(ba), 0.000001))
+    p.sub(a.add(ba.mul(t))).length() - mixf(ra, rb, t)
+}
+pub fn egg(p: bloodshot.V3, c: bloodshot.V3, r: bloodshot.V3) -> f32 {
+    let q = p.sub(c)
+    let k0 = v(q.x / r.x, q.y / r.y, q.z / r.z).length()
+    let k1 = v(q.x / (r.x * r.x), q.y / (r.y * r.y), q.z / (r.z * r.z)).length()
+    if k1 < 0.0001 { 0.0 - fmin(r.x, fmin(r.y, r.z)) } else { k0 * (k0 - 1.0) / k1 }
+}
+pub fn rbox(p: bloodshot.V3, c: bloodshot.V3, h: bloodshot.V3, r: f32) -> f32 {
+    bloodshot.sdf_round_box(p.sub(c), h, r)
+}
+
+/// Signed distance to a flat outline, points given as x, y, x, y… Seams, lapels and plates are cut with these.
+pub fn poly(q: [f32], x: f32, y: f32) -> f32 {
+    let n = q.len / 2
+    let d: f32 = 1000.0
+    let s: f32 = 1.0
+    let j = n - 1
+    for i in 0..n {
+        let ex = q[j * 2] - q[i * 2]
+        let ey = q[j * 2 + 1] - q[i * 2 + 1]
+        let wx = x - q[i * 2]
+        let wy = y - q[i * 2 + 1]
+        let t = sat((wx * ex + wy * ey) / fmax(ex * ex + ey * ey, 0.0000001))
+        let bx = wx - ex * t
+        let by = wy - ey * t
+        d = fmin(d, bx * bx + by * by)
+        let a = y >= q[i * 2 + 1]
+        let b = y < q[j * 2 + 1]
+        let c = ex * wy > ey * wx
+        if (a && b && c) || (!a && !b && !c) { s = 0.0 - s }
+        j = i
+    }
+    s * d.sqrt()
+}
+/// A slab of cloth or plate lying on `d`, from `lo` to `hi` above it, trimmed to `edge` with a soft lip.
+pub fn patch(d: f32, lo: f32, hi: f32, edge: f32, r: f32) -> f32 { smax(smax(d - hi, lo - d, r * 0.5), edge, r) }
+/// Repeatable 0..1 scatter.
+pub fn dice(i: u64, k: u64) -> f32 { let x = ((i * 127 + k * 311 + 17).to_f32() * 12.9898).sin() * 4375.85; x - x.floor() }
+
+/// Mesh a field at `cell` metres.
+pub fn cast_field<F: bloodshot.SdfField + std.Copy>(f: F, lo: bloodshot.V3, hi: bloodshot.V3, cell: f32) -> bloodshot.Mesh3D
+    needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let s = hi.sub(lo)
+    let nx = (s.x / cell).to_u32() + 1
+    let ny = (s.y / cell).to_u32() + 1
+    let nz = (s.z / cell).to_u32() + 1
+    let top = lo.add(v(nx.to_f32() * cell, ny.to_f32() * cell, nz.to_f32() * cell))
+    bloodshot.sdf_mesh_field_par(f, bloodshot.SdfGrid { min: lo, max: top, nx, ny, nz, lipschitz: 2.2 }, 0)?.mesh
+}
+/// Simplify to `tris`, then take the normals from the field itself so shading stays as smooth as the sculpt.
+pub fn thin<F: bloodshot.SdfField + std.Copy>(m: bloodshot.Mesh3D, f: F, tris: u32, crease: f32, eps: f32) -> bloodshot.Mesh3D {
+    let r = m.decimated(bloodshot.DecimateSpec { target_tris: tris, crease_deg: crease }).welded(0.00002)
+    bloodshot.sdf_recompute_normals(mut r, f, eps)
+    r
+}
+pub fn sculpt<F: bloodshot.SdfField + std.Copy>(f: F, lo: bloodshot.V3, hi: bloodshot.V3, cell: f32, tris: u32, crease: f32) -> bloodshot.Mesh3D
+    needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    thin(cast_field(f, lo, hi, cell)?, f, tris, crease, cell * 0.5)
+}

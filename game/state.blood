@@ -1,0 +1,325 @@
+/// All mutable game state. One value, no globals: a replay is this struct, a seed, and an input tape.
+namespace lw
+
+@derive(Copy, Eq)
+pub enum St { Free, Act, Dodge, Slide, Dive, Vault, Hit, Dazed, Held, Down, Rise, Dead }
+
+pub const K_VALE: u32 = 0
+pub const K_ENFORCER: u32 = 1
+pub const K_RUNNER: u32 = 2
+pub const K_DUELIST: u32 = 3
+pub const K_WARDEN: u32 = 4
+pub const K_MAITRE: u32 = 5
+
+@derive(Copy)
+pub struct Actor {
+    /// Seconds spent with no route to Vale.
+    pub lost: f32 = 0.0
+    pub kind: u32
+    pub st: St = St.Free
+    pub t: f32 = 0.0
+    pub p: V3
+    pub v: V3 = V3 {}
+    pub yaw: f32 = 0.0
+    pub aim: V3 = V3 { z: 1.0 }
+    pub hp: f32 = 30.0
+    pub max: f32 = 30.0
+    pub stag: f32 = 0.0
+    pub stag_max: f32 = 40.0
+    pub scale: f32 = 1.0
+    pub inv: f32 = 0.0
+    pub arm: u32 = 0
+    pub ammo: u32 = 0
+    pub mags: u32 = 0
+    pub cool: f32 = 0.0
+    pub burst: u32 = 0
+    pub kick: f32 = 0.0
+    pub reload: f32 = 0.0
+    pub hand: u32 = 0
+    /// Gun kept while a blade or a bottle is in hand.
+    pub hol: u32 = 0
+    pub hol_ammo: u32 = 0
+    pub hol_mags: u32 = 0
+    // animation
+    pub act: u32 = 0
+    pub mt: f32 = 0.0
+    pub rate: f32 = 1.0
+    pub struck: bool = false
+    pub flip: f32 = 1.0
+    pub from: Pose = Pose {}
+    pub pose: Pose = Pose {}
+    pub bt: f32 = 1.0
+    pub bd: f32 = 0.1
+    pub gait: Gait = Gait {}
+    pub tails: Tails
+    pub body: Body
+    pub old: Body
+    pub joints: Joints = Joints {}
+    pub ob: f32 = 0.0
+    pub root: Mat = Mat {}
+    pub aimw: f32 = 0.0
+    pub flash: f32 = 0.0
+    pub rag: u64 = 0
+    pub ragged: bool = false
+    // scripted motion: warp from a to b over `wd`
+    pub wa: V3 = V3 {}
+    pub wb: V3 = V3 {}
+    pub wt: f32 = 0.0
+    pub wd: f32 = 0.0
+    pub foe: i32 = -1
+    // brain
+    pub awake: bool = true
+    pub tell: f32 = 0.0
+    pub plan: u32 = 0
+    pub cd: f32 = 1.0
+    pub side: f32 = 1.0
+    pub want: f32 = 6.0
+    pub think: f32 = 0.0
+    pub thrown: f32 = 0.0
+    pub guard: f32 = 0.0
+    pub combo: u32 = 0
+    pub phase: u32 = 0
+    pub tint: Tint = Tint {}
+    pub seen: f32 = 0.0
+    // weight: none of this moves anybody, it only shows in the pose
+    /// Facing drawn last tick, and what is left to unwind after a sudden turn.
+    pub shown: f32 = 0.0
+    pub twist: f32 = 0.0
+    /// Where the arms point, relative to the body; chases the aim over a few frames.
+    pub point: f32 = 0.0
+    /// Knees giving under a landing: depth and speed.
+    pub dip: f32 = 0.0
+    pub dip_v: f32 = 0.0
+    /// Upper body knocked along a hit, in its own frame.
+    pub jolt: V3 = V3 {}
+    pub jolt_v: V3 = V3 {}
+    /// Trembling while a blow is held on screen.
+    pub shiver: f32 = 0.0
+    /// The current move has drawn its arc.
+    pub swept: bool = false
+}
+/// Afterimage left by a perfect dodge.
+@derive(Copy)
+pub struct Ghost { pub body: Body, pub t: f32 }
+
+/// A burst of light that lasts a few frames.
+@derive(Copy)
+pub struct Flare { pub p: V3, pub c: V3, pub r: f32, pub t: f32, pub max: f32 }
+
+@derive(Copy)
+pub struct Shot {
+    pub p: V3
+    pub d: V3
+    pub speed: f32
+    pub life: f32 = 1.6
+    pub dmg: f32
+    pub stag: f32
+    pub knock: f32
+    pub mine: bool
+    pub tint: Tint
+    pub pierce: u32 = 0
+    pub arm: u32 = 0
+    pub y0: f32 = 0.0
+    pub near: bool = false
+    pub crit: bool = false
+    pub from: V3
+    pub last: i32 = -1
+    pub blade: bool = false
+}
+
+@derive(Copy)
+pub struct Prop {
+    pub mesh: u32
+    pub p: V3
+    pub yaw: f32
+    pub hp: f32 = 1.0e9
+    pub v: V3 = V3 {}
+    pub y: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub tilt: f32 = 0.0
+    pub tv: f32 = 0.0
+    pub td: f32 = 0.0
+    pub spin: f32 = 0.0
+    pub r: f32 = 0.0
+    pub hx: f32 = 0.0
+    pub hz: f32 = 0.0
+    pub top: f32 = 1.0
+    pub flags: u32 = 3
+    pub loose: bool = false
+    pub gone: bool = false
+    pub kicked: f32 = 0.0
+    pub fuse: f32 = -1.0
+    pub tint: Tint = Tint {}
+    pub k: f32 = 1.0
+    pub hung: bool = false
+    pub flash: f32 = 0.0
+    pub mine: bool = false
+    /// Gates share a tag with the story stage that opens them.
+    pub tag: u32 = 0
+    pub ball: bool = false
+}
+
+@derive(Copy)
+pub struct Pickup { pub arm: u32, pub ammo: u32, pub mags: u32, pub p: V3, pub v: V3, pub rot: V3, pub spin: V3, pub rest: bool = false, pub age: f32 = 0.0, pub hot: bool = false }
+
+@derive(Copy)
+pub struct Lamp { pub l: Light, pub base: V3, pub kind: u32 = 0, pub seed: f32 = 0.0, pub prop: i32 = -1, pub zone: u32 = 0 }
+@derive(Copy)
+pub struct Floor { pub x: f32, pub z: f32, pub w: f32, pub d: f32, pub mat: f32, pub y: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Input { pub mx: f32 = 0.0, pub my: f32 = 0.0, pub ax: f32 = 0.0, pub ay: f32 = 0.0, pub b: u32 = 0 }
+pub const B_FIRE: u32 = 1
+pub const B_STRIKE: u32 = 2
+pub const B_DODGE: u32 = 4
+pub const B_SLIDE: u32 = 8
+pub const B_USE: u32 = 16
+pub const B_FOCUS: u32 = 32
+pub const B_RELOAD: u32 = 64
+pub const B_GRAB: u32 = 128
+/// Aim axes hold a stick direction rather than a screen position.
+pub const B_PAD: u32 = 256
+
+@derive(Copy)
+pub struct Options {
+    pub seed: u32 = 1
+    /// 0 contract, 1 one take, 2 glass, 3 improviser, 4 endless, 5 daily, 6 sandbox
+    pub mode: u32 = 0
+    /// 0 story, 1 pro, 2 legend
+    pub level: u32 = 1
+    pub cinema: bool = true
+    pub hz: f32 = 120.0
+}
+
+pub struct Game {
+    pub opt: Options
+    pub rig: Rig
+    pub lib: Lib
+    pub rng: Rng
+    pub vis: Rng
+    pub tick: u32
+    pub time: f32
+    pub real: f32
+    pub rdt: f32
+    pub dt: f32
+    pub pdt: f32
+    pub ts: f32
+    pub act: Vec<Actor>
+    pub rags: Vec<Rag>
+    pub shots: Vec<Shot>
+    pub props: Vec<Prop>
+    pub picks: Vec<Pickup>
+    pub lamps: Vec<Lamp>
+    pub floors: Vec<Floor>
+    pub decor: Vec<Inst>
+    pub fixed: Vec<Solid>
+    pub solids: Solids
+    pub nav: Nav
+    /// The bot's own route map; never part of the simulation.
+    pub route: Nav
+    pub nav_t: f32
+    pub nav_dirty: bool
+    /// Furniture has moved since the path map was last drawn.
+    pub nav_old: bool
+    pub fx: Fx
+    pub frame: Frame
+    pub inp: Input
+    pub was: u32
+    pub flow: Flow
+    pub cam: Cam
+    pub story: Story
+    pub snd: Vec<f32>
+    pub ev: Vec<f32>
+    pub hud: Vec<f32>
+    pub beat: f32
+    pub bar: f32
+    pub loud: f32
+    /// Buffered presses: seconds left to honour them.
+    pub buf_strike: f32
+    pub buf_dodge: f32
+    pub buf_slide: f32
+    pub buf_fire: f32
+    pub buf_grab: f32
+    pub buf_use: f32
+    pub stop: f32
+    /// Time was held and is being let go: it springs back instead of easing.
+    pub held: bool
+    pub slow: f32
+    pub slow_to: f32
+    pub focus: f32
+    pub focus_on: bool
+    pub air_tag: f32
+    pub since_dodge: f32
+    pub since_slide: f32
+    pub since_vault: f32
+    pub chain: u32
+    pub chain_t: f32
+    pub dark: f32
+    pub tokens: f32
+    pub prompt: u32
+    pub prompt_at: V3
+    pub flares: Vec<Flare>
+    pub ghosts: Vec<Ghost>
+    /// Seconds of afterimages still to leave.
+    pub wraith: f32
+    /// How bright bursts may be, 0..1. A setting for the eyes; the fight never reads it.
+    pub calm: f32
+    pub cine: f32
+    pub cine_foe: V3
+    pub god: bool
+}
+
+pub fn Game.play(mut g: Game, id: u32, at: V3, gain: f32, rate: f32) {
+    if g.snd.len() > 240 { return }
+    let d = at.sub(g.cam.look)
+    let far = 1.0 / (1.0 + d.len2() * d.len2() * 0.006)
+    g.snd.push(id.to_f32())
+    g.snd.push(clamp(d.x / 11.0, -0.9, 0.9))
+    g.snd.push(gain * far)
+    // Pitch wobble comes from the clock, not a random stream: whether the host has room for a sound must never change the fight.
+    g.snd.push(rate * (0.95 + ((g.tick * 37 + id * 11) % 101).to_f32() * 0.001))
+}
+/// UI event: kind plus three numbers.
+pub fn Game.tell_ui(mut g: Game, kind: u32, a: f32, b: f32, c: f32) {
+    if g.ev.len() > 200 { return }
+    g.ev.push(kind.to_f32()); g.ev.push(a); g.ev.push(b); g.ev.push(c)
+}
+pub const U_TAG: u32 = 1
+pub const U_OBJECTIVE: u32 = 3
+pub const U_LINE: u32 = 4
+pub const U_HURT: u32 = 5
+pub const U_RANK: u32 = 6
+pub const U_WIN: u32 = 7
+pub const U_DEAD: u32 = 8
+pub const U_BOSS: u32 = 9
+pub const U_WAVE: u32 = 10
+pub const U_NEAR: u32 = 11
+pub const U_CHECK: u32 = 12
+pub const U_CHAIN_END: u32 = 13
+
+pub fn Game.held(g: Game, b: u32) -> bool { g.inp.b & b != 0 }
+pub fn Game.hit_btn(g: Game, b: u32) -> bool { g.inp.b & b != 0 && g.was & b == 0 }
+
+pub fn Actor.alive(a: Actor) -> bool { a.st != St.Dead }
+pub fn Actor.up(a: Actor) -> bool { a.st != St.Dead && a.st != St.Down && a.st != St.Held }
+pub fn Actor.eye(a: Actor) -> V3 { v3(a.p.x, 1.35 * a.scale, a.p.z) }
+
+/// Begin a move, cross-fading from whatever is on screen now.
+pub fn Actor.start(mut a: Actor, st: St, act: u32, fade: f32) {
+    a.st = st
+    a.t = 0.0
+    a.act = act
+    a.mt = 0.0
+    a.rate = 1.0
+    a.struck = false
+    a.swept = false
+    a.wd = 0.0
+    a.from = a.pose.settle()
+    a.bt = 0.0
+    a.bd = fade
+}
+pub fn Actor.warp(mut a: Actor, to: V3, secs: f32) { a.wa = a.p; a.wb = v3(to.x, 0.0, to.z); a.wt = 0.0; a.wd = fmax(secs, 0.01) }
+/// Weight arriving: the knees take `v` metres a second.
+pub fn Actor.land(mut a: Actor, v: f32) { a.dip_v = fmin(a.dip_v + v, 4.6) }
+/// Knock the upper body along world direction `d`.
+pub fn Actor.rock(mut a: Actor, d: V3, k: f32) { a.jolt_v = a.jolt_v.add(d.yaw(0.0 - a.yaw).mul(k)) }

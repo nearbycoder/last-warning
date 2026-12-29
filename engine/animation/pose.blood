@@ -1,0 +1,294 @@
+/// Poses are small sets of goals (hips, torso angles, wrists, ankles), not joint rotations. Blending and
+/// authoring happen in goal space; two-bone IK turns goals into the 20-bone skeleton at the very end. That
+/// is what lets any move hand over to any other move mid-swing.
+namespace lw
+
+@derive(Copy)
+pub struct Pose {
+    /// Whole-body rotation about the hips: pitch, yaw, roll. Rolls, dives and spins live here.
+    pub body: V3 = V3 {}
+    pub hip: V3 = V3 { y: 0.93 }
+    pub hipr: V3 = V3 {}
+    pub chest: V3 = V3 {}
+    pub head: V3 = V3 {}
+    pub lh: V3 = V3 { x: 0.30, y: 0.95, z: 0.10 }
+    pub rh: V3 = V3 { x: -0.30, y: 0.95, z: 0.10 }
+    pub lf: V3 = V3 { x: 0.12, y: 0.085, z: 0.04 }
+    pub rf: V3 = V3 { x: -0.12, y: 0.085, z: -0.06 }
+    /// Elbow swing: 0 points down and back, 1 points out to the side.
+    pub le: f32 = 0.2
+    pub re: f32 = 0.2
+    /// Foot pitch (toes down is positive) and yaw.
+    pub ltoe: f32 = 0.0
+    pub rtoe: f32 = 0.0
+    pub lyaw: f32 = 0.18
+    pub ryaw: f32 = -0.18
+    /// Right-hand aim: pitch and yaw of whatever is held, in the root frame.
+    pub grip: V3 = V3 {}
+    /// How strongly the hand follows `grip` instead of the forearm.
+    pub hold: f32 = 0.0
+}
+
+pub fn Pose.mix(a: Pose, b: Pose, t: f32) -> Pose {
+    Pose {
+        body: a.body.lerp(b.body, t), hip: a.hip.lerp(b.hip, t), hipr: a.hipr.lerp(b.hipr, t), chest: a.chest.lerp(b.chest, t)
+        head: a.head.lerp(b.head, t), lh: a.lh.lerp(b.lh, t), rh: a.rh.lerp(b.rh, t), lf: a.lf.lerp(b.lf, t), rf: a.rf.lerp(b.rf, t)
+        le: mix(a.le, b.le, t), re: mix(a.re, b.re, t), ltoe: mix(a.ltoe, b.ltoe, t), rtoe: mix(a.rtoe, b.rtoe, t)
+        lyaw: mix(a.lyaw, b.lyaw, t), ryaw: mix(a.ryaw, b.ryaw, t), grip: a.grip.lerp(b.grip, t), hold: mix(a.hold, b.hold, t)
+    }
+}
+/// Take the upper body of `up` by weight `t`, keeping these legs.
+pub fn Pose.layer(low: Pose, up: Pose, t: f32) -> Pose {
+    Pose {
+        chest: low.chest.lerp(up.chest, t), head: low.head.lerp(up.head, t), lh: low.lh.lerp(up.lh, t), rh: low.rh.lerp(up.rh, t)
+        le: mix(low.le, up.le, t), re: mix(low.re, up.re, t), grip: low.grip.lerp(up.grip, t), hold: mix(low.hold, up.hold, t), ..low
+    }
+}
+/// Point whatever the hands hold along `rel` (yaw in the root frame), whatever the body is doing: sliding,
+/// diving forward or falling backwards. `two` is how far apart the hands sit, `reach` how far they extend.
+pub fn Pose.point_at(p: Pose, rel: f32, reach: f32, two: f32) -> Pose {
+    let d = euler(p.body.x, p.body.y, p.body.z).flip().vec(dir(rel))
+    let c = euler(p.chest.x, p.chest.y, p.chest.z)
+    let s = p.hip.add(v3(0.0, 0.12, 0.0)).add(c.y.mul(0.42))
+    let side = v3(d.z, 0.0, 0.0 - d.x).unit()
+    let q = p
+    q.rh = s.add(d.mul(reach)).sub(side.mul(0.03 + two))
+    q.lh = s.add(d.mul(reach - (if two > 0.0 { 0.0 } else { 0.05 }))).add(side.mul(0.03 + two))
+    q.grip = v3(0.0 - std.f32.asin(clamp(d.y, -0.999, 0.999)), d.heading(), 0.0)
+    q.hold = 1.0
+    q.head = v3(q.grip.x * 0.7, clamp(q.grip.y, -1.3, 1.3), 0.0)
+    q.le = 0.5
+    q.re = 0.5
+    q
+}
+/// Put the left hand under whatever the right one holds, `ahead` metres in front of the grip.
+pub fn Pose.support(p: Pose, ahead: f32) -> Pose {
+    let g = euler(p.grip.x, p.grip.y, p.grip.z)
+    let q = p
+    q.lh = p.rh.add(g.z.mul(0.030 + ahead)).sub(g.y.mul(0.030)).add(g.x.mul(0.026))
+    q
+}
+/// Fold full turns away so blending out of a spin does not unwind it.
+pub fn Pose.settle(p: Pose) -> Pose {
+    Pose { body: v3(wrap(p.body.x), wrap(p.body.y), wrap(p.body.z)), hipr: v3(p.hipr.x, wrap(p.hipr.y), p.hipr.z), ..p }
+}
+
+/// Transposed bind-pose frames, computed once.
+pub struct Rig { pub bind: [Mat; 20] }
+
+fn bone_joint(b: u64) -> V3 { v3(skel.BIND[b * 3], skel.BIND[b * 3 + 1], skel.BIND[b * 3 + 2]) }
+fn bone_tip(b: u64) -> V3 { v3(skel.TIP[b * 3], skel.TIP[b * 3 + 1], skel.TIP[b * 3 + 2]) }
+
+pub fn Rig.new() -> Rig {
+    let r = Rig { bind: [Mat {}; 20] }
+    for b in 0..skel.BONES {
+        let d = bone_tip(b).sub(bone_joint(b))
+        let pole = if b == skel.THIGH_L || b == skel.THIGH_R || b == skel.SHIN_L || b == skel.SHIN_R || b == skel.HAND_L || b == skel.HAND_R {
+            v3(0.0, 0.0, 1.0)
+        } else { v3(0.0, 0.0, -1.0) }
+        r.bind[b] = frame(d, pole).flip()
+    }
+    r
+}
+
+/// Solved skeleton: skinning matrices (world from bind) and world joint positions.
+@derive(Copy)
+pub struct Body { pub m: [Mat; 20], pub j: [V3; 20] }
+
+pub fn Body.zero() -> Body { Body { m: [Mat {}; 20], j: [V3 {}; 20] } }
+pub fn Body.moved(b: Body, by: V3) -> Body {
+    if by.x == 0.0 && by.z == 0.0 { return b }
+    let o = b
+    for i in 0..20 { o.m[i].o = o.m[i].o.add(by); o.j[i] = o.j[i].add(by) }
+    o
+}
+
+/// Skin matrix for a bone whose rest frame is world aligned.
+fn stand(b: u64, rot: Mat, at: V3) -> Mat { rot.at(at.sub(rot.vec(bone_joint(b)))) }
+/// Skin matrix for a limb segment pointing along `d` with its hinge toward `pole`.
+fn Rig.limb_bone(r: Rig, b: u64, d: V3, pole: V3, at: V3) -> Mat { stand(b, frame(d, pole).mul(r.bind[b]), at) }
+
+@derive(Copy)
+pub struct Bend { pub mid: V3, pub end: V3, pub pole: V3 }
+
+/// Two-bone IK from `a` toward `goal`, bending toward `pole`.
+/// `was` is where the joint pointed last time (zero if unknown) and `k` how much of the way to go now: a hand
+/// that crosses its own pole makes the elbow swing round the arm instead of flipping to the far side.
+pub fn bend(a: V3, goal: V3, l1: f32, l2: f32, pole: V3, was: V3, k: f32) -> Bend {
+    let to = goal.sub(a)
+    let d = clamp(to.len(), (l1 - l2).abs() + 0.02, (l1 + l2) * 0.9985)
+    let n = to.unit()
+    let c = clamp((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d), -1.0, 1.0)
+    let h = l1 * fmax(1.0 - c * c, 0.0).sqrt()
+    let flat = pole.sub(n.mul(pole.dot(n)))
+    let p = if flat.len() > 0.001 { flat.unit() } else { frame(n, v3(0.0, 1.0, 0.0)).y }
+    let old = was.sub(n.mul(was.dot(n)))
+    if k < 1.0 && old.len() > 0.05 {
+        let o = old.unit()
+        let turn = std.f32.atan2(o.cross(p).dot(n), o.dot(p)) * k
+        let (s, c) = turn.sin_cos()
+        p = o.mul(c).add(n.cross(o).mul(s)).unit()
+    }
+    Bend { mid: a.add(n.mul(l1 * c)).add(p.mul(h)), end: a.add(n.mul(d)), pole: p }
+}
+
+pub const ARM1: f32 = 0.300
+pub const ARM2: f32 = 0.270
+pub const LEG1: f32 = 0.430
+pub const LEG2: f32 = 0.416
+
+fn thumb_up(d: V3, c: Mat) -> V3 { c.y.mul(d.dot(c.z).abs() + 0.05).add(c.z.mul(0.12 - d.dot(c.y))) }
+
+/// Resolve a pose. `root` places the actor (feet at its origin, facing its +Z) and may carry uniform scale.
+pub fn Rig.solve(r: Rig, root: Mat, p: Pose) -> Body { let mem: Joints = Joints {}; r.settle(root, p, mut mem, 1.0) }
+/// Where elbows (left, right) and knees (left, right) last pointed, in the root frame.
+@derive(Copy)
+pub struct Joints { pub d: [V3; 4] = [V3 {}; 4] }
+/// The same, carrying joints over from the last tick; `k` is the share of the way they may turn.
+pub fn Rig.settle(r: Rig, root: Mat, p: Pose, mut mem: Joints, k: f32) -> Body {
+    let out = Body.zero()
+    // Everything below is computed in the root frame, then moved into the world.
+    let h = euler(p.hipr.x, p.hipr.y, p.hipr.z)
+    let c = euler(p.chest.x, p.chest.y, p.chest.z)
+    let s = euler((p.hipr.x + p.chest.x) * 0.5, (p.hipr.y + p.chest.y) * 0.5, (p.hipr.z + p.chest.z) * 0.5)
+    let hd = euler(p.head.x, p.head.y, p.head.z)
+    let j_sp = p.hip.add(h.y.mul(0.12))
+    let j_ch = j_sp.add(s.y.mul(0.18))
+    let j_hd = j_ch.add(c.y.mul(0.26))
+    out.m[skel.HIPS] = stand(skel.HIPS, h, p.hip)
+    out.m[skel.SPINE] = stand(skel.SPINE, s, j_sp)
+    out.m[skel.CHEST] = stand(skel.CHEST, c, j_ch)
+    out.m[skel.HEAD] = stand(skel.HEAD, hd, j_hd)
+    out.j[skel.HIPS] = p.hip
+    out.j[skel.SPINE] = j_sp
+    out.j[skel.CHEST] = j_ch
+    out.j[skel.HEAD] = j_hd
+    for side in 0..2 {
+        let left = side == 0
+        let sx: f32 = if left { 1.0 } else { -1.0 }
+        // Arms. The shoulder girdle follows the reach a little.
+        let goal = if left { p.lh } else { p.rh }
+        let sh0 = j_ch.add(c.vec(v3(0.20 * sx, 0.20, 0.0)))
+        let reach = goal.sub(sh0)
+        let sh = sh0.add(reach.unit().mul(0.035 * sat((reach.len() - 0.42) * 6.0)))
+        let sw = if left { p.le } else { p.re }
+        let pole = c.vec(v3(sx * (0.25 + sw), -0.9 + sw * 0.8, -0.55 + sw * 0.25))
+        let b = bend(sh, goal, ARM1, ARM2, pole, mem.d[side], k)
+        mem.d[side] = b.pole
+        let ua = if left { skel.ARM_L } else { skel.ARM_R }
+        out.m[ua] = r.limb_bone(ua, b.mid.sub(sh), b.pole, sh)
+        out.m[ua + 1] = r.limb_bone(ua + 1, b.end.sub(b.mid), b.pole, b.mid)
+        let fd = b.end.sub(b.mid).unit()
+        let g = euler(p.grip.x, p.grip.y, p.grip.z)
+        let hd2 = if left { fd } else { fd.lerp(g.z, p.hold).unit() }
+        let up = if left { thumb_up(hd2, c) } else { thumb_up(hd2, c).lerp(g.y, p.hold) }
+        out.m[ua + 2] = r.limb_bone(ua + 2, hd2, up, b.end)
+        out.j[ua] = sh
+        out.j[ua + 1] = b.mid
+        out.j[ua + 2] = b.end
+        // Legs.
+        let foot = if left { p.lf } else { p.rf }
+        let fy = if left { p.lyaw } else { p.ryaw }
+        let ft = if left { p.ltoe } else { p.rtoe }
+        let hj = p.hip.add(h.vec(v3(0.10 * sx, -0.03, 0.0)))
+        let knee = dir(fy * 0.6 + p.hipr.y * 0.4).add(v3(sx * 0.12, 0.15, 0.0))
+        let l = bend(hj, foot, LEG1, LEG2, knee, mem.d[side + 2], k)
+        mem.d[side + 2] = l.pole
+        let th = if left { skel.THIGH_L } else { skel.THIGH_R }
+        out.m[th] = r.limb_bone(th, l.mid.sub(hj), l.pole, hj)
+        out.m[th + 1] = r.limb_bone(th + 1, l.end.sub(l.mid), l.pole, l.mid)
+        out.m[th + 2] = stand(th + 2, euler(ft, fy, 0.0), l.end)
+        out.j[th] = hj
+        out.j[th + 1] = l.mid
+        out.j[th + 2] = l.end
+    }
+    for t in 0..4 {
+        let b = skel.TAIL_L + t
+        out.m[b] = out.m[skel.HIPS]
+        out.j[b] = out.m[skel.HIPS].point(bone_joint(b))
+    }
+    let spin = euler(p.body.x, p.body.y, p.body.z)
+    let pivot = v3(p.hip.x, p.hip.y, p.hip.z)
+    let w = root.mul(spin.at(pivot.sub(spin.vec(pivot))))
+    for b in 0..20 {
+        out.m[b] = w.mul(out.m[b])
+        out.j[b] = w.point(out.j[b])
+    }
+    out
+}
+
+/// Where a held object sits: grip origin, +Z along the barrel, +Y up.
+pub fn Body.hold(b: Body, root: Mat, p: Pose) -> Mat {
+    let g = root.mul(euler(p.body.x, p.body.y, p.body.z)).mul(euler(p.grip.x, p.grip.y, p.grip.z))
+    let k = root.y.len()
+    let fwd = b.j[skel.HAND_R].sub(b.j[skel.FORE_R]).unit()
+    let z = fwd.lerp(g.z.unit(), p.hold).unit()
+    let f = frame(z, g.y.unit())
+    f.scale(k, k, k).at(b.j[skel.HAND_R].add(z.mul(0.075 * k)))
+}
+
+// ── coat tails ──────────────────────────────────────────────────────────────────────────────────────
+
+/// Two verlet chains hanging from the back of the hips.
+@derive(Copy)
+pub struct Tails { pub p: [V3; 4], pub q: [V3; 4], pub on: bool = false, pub t: f32 = 0.0, pub last: f32 = 0.0 }
+pub fn Tails.new() -> Tails { Tails { p: [V3 {}; 4], q: [V3 {}; 4] } }
+
+pub fn Rig.tails(r: Rig, mut b: Body, mut t: Tails, vel: V3, dt: f32, floor: f32) {
+    let h = b.m[skel.HIPS]
+    let k = h.y.len()
+    if !t.on {
+        for i in 0..4 { t.p[i] = h.point(bone_tip(skel.TAIL_L + i)); t.q[i] = t.p[i] }
+        t.on = true
+    }
+    let back = h.z.unit().mul(-1.0)
+    let steps: u64 = if dt > 0.010 { 2 } else { 1 }
+    let sdt = dt / steps.to_f32()
+    // Verlet speed is distance per step, so a change of step (hit-stop, slow motion) must rescale it.
+    let same = if t.last > 0.0 { clamp(sdt / t.last, 0.0, 60.0) } else { 1.0 }
+    t.t += dt
+    // Air pushes back on the cloth, harder the faster it goes, and never quite evenly.
+    let speed = vel.len2()
+    let wind = vel.mul(-1.9 - speed * 0.16)
+    let flap = speed * 2.1
+    for step in 0..steps {
+        if step > 0 { same = 1.0 }
+        for c in 0..2 {
+            let i = c * 2
+            let a = h.point(bone_joint(skel.TAIL_L + i))
+            for n in 0..2 {
+                let k2 = i + n
+                let cur = t.p[k2]
+                let drag = 1.0 - ease(3.2, sdt)
+                let mv = cur.sub(t.q[k2]).mul(drag * same)
+                t.q[k2] = cur
+                let rest = h.point(bone_tip(skel.TAIL_L + k2))
+                let w = t.t * (17.0 + n.to_f32() * 5.0) + c.to_f32() * 2.1 - n.to_f32() * 1.3
+                let gust = wind.add(h.x.unit().mul(w.sin() * flap)).add(v3(0.0, (w * 0.73 + 1.0).sin() * flap * 0.5 + speed * 0.9, 0.0)).mul(if n == 1 { 1.25 } else { 0.8 })
+                t.p[k2] = cur.add(mv).add(v3(0.0, -13.0 * sdt * sdt, 0.0)).add(gust.mul(sdt * sdt)).add(rest.sub(cur).mul(ease(3.5, sdt)))
+            }
+            let l1 = 0.226 * k
+            let l2 = 0.245 * k
+            t.p[i] = a.add(t.p[i].sub(a).unit().mul(l1))
+            // Never let the cloth swing through the legs.
+            let push = t.p[i].sub(a).dot(back)
+            if push < 0.02 { t.p[i] = t.p[i].add(back.mul(0.02 - push)) }
+            t.p[i + 1] = t.p[i].add(t.p[i + 1].sub(t.p[i]).unit().mul(l2))
+            if t.p[i + 1].y < floor + 0.05 { t.p[i + 1].y = floor + 0.05 }
+        }
+    }
+    t.last = sdt
+    for c in 0..2 {
+        let i = c * 2
+        let bone = skel.TAIL_L + i
+        let a = h.point(bone_joint(bone))
+        let m1 = r.limb_bone(bone, t.p[i].sub(a), back, V3 {})
+        let m2 = r.limb_bone(bone + 1, t.p[i + 1].sub(t.p[i]), back, V3 {})
+        b.m[bone] = rescale(m1, k, bone, a)
+        b.m[bone + 1] = rescale(m2, k, bone + 1, t.p[i])
+    }
+}
+fn rescale(m: Mat, k: f32, b: u64, at: V3) -> Mat {
+    let s = m.scale(k, k, k)
+    s.at(at.sub(s.vec(bone_joint(b))))
+}

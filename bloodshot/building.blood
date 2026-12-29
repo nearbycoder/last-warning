@@ -1,0 +1,458 @@
+/// The room itself: walls in two-metre bays, columns, doors, curtains and wall lights. Fronts face +Z.
+/// Wall bays end on half pilasters, so any two of them join on a whole one.
+namespace lw_assets
+
+// ── columns ─────────────────────────────────────────────────────────────────────────────────────────
+
+/// One leaf of a capital, standing at the foot of the bell and curling out at the tip.
+fn frond_leaf(r: f32, y0: f32, h: f32, w: f32, curl: f32, rows: u64) -> bloodshot.Mesh3D {
+    let g: Vec<Vec<bloodshot.V3>> = []
+    for j in 0..rows + 1 {
+        let t = fl(j) / fl(rows)
+        let half = w * (0.72 + 0.50 * t - 1.10 * t * t * t * t) * 0.5 + 0.002
+        let out = r + 0.010 + curl * t * t
+        let y = y0 + h * (t - 0.10 * t * t * t * t)
+        g.push([v(0.0 - half, y, out - 0.010), v(0.0 - half * 0.45, y, out + 0.004), v(0.0, y, out - 0.002), v(half * 0.45, y, out + 0.004), v(half, y, out - 0.010)])
+    }
+    bloodshot.mesh_loft(g.view_of(), bloodshot.LoftSpec { closed_u: false })
+}
+fn Model.plinth(mut m: Model, d: u32) {
+    let n = seg(d, 32)
+    m.lathe([pr(0.0, 0.0), pr(0.432, 0.0), pr(0.438, 0.006), pr(0.438, 0.092), pr(0.430, 0.100), pr(0.0, 0.100)], 8, id().yaw(0.3927), lacquer())
+    m.lathe([pr(0.392, 0.098), pr(0.404, 0.102), pr(0.404, 0.112), pr(0.396, 0.116)], n, id(), brass())
+    m.lathe([pr(0.388, 0.114), pr(0.406, 0.124), pr(0.414, 0.144), pr(0.406, 0.166), pr(0.388, 0.176), pr(0.378, 0.180)], n, id(), nero())
+    m.lathe([pr(0.380, 0.178), pr(0.386, 0.184), pr(0.386, 0.192), pr(0.374, 0.196), pr(0.352, 0.208), pr(0.342, 0.226), pr(0.346, 0.242), pr(0.358, 0.248), pr(0.358, 0.256)], n, id(), brass())
+    m.lathe([pr(0.350, 0.254), pr(0.366, 0.262), pr(0.370, 0.278), pr(0.362, 0.294), pr(0.346, 0.302), pr(0.330, 0.306), pr(0.326, 0.322), pr(0.316, 0.336), pr(0.300, 0.342)], n, id(), nero())
+}
+fn column(d: u32) -> Model {
+    let m = tier("column", d)
+    let n = seg(d, 32)
+    m.plinth(d)
+    let shaft: Vec<bloodshot.Profile3D> = [pr(0.300, 0.338), pr(0.301, 0.400), pr(0.300, 1.40), pr(0.294, 2.40), pr(0.286, 3.020), pr(0.284, 3.080)]
+    m.add(fluted(shaft.view_of(), if d == 2 { 6 } else { 20 }, few(d, 5, 4, 2), if d == 2 { 0.0 } else { 0.027 }), marble())
+    // Lamp collar: a band of light held between two stepped rings.
+    m.lathe([pr(0.300, 2.548), pr(0.324, 2.552), pr(0.324, 2.566), pr(0.340, 2.570), pr(0.340, 2.584), pr(0.322, 2.588)], n, id(), brass())
+    m.lathe([pr(0.326, 2.586), pr(0.330, 2.592), pr(0.330, 2.606), pr(0.326, 2.612)], n, id(), glow(255, 150, 80))
+    m.lathe([pr(0.322, 2.610), pr(0.340, 2.614), pr(0.340, 2.628), pr(0.324, 2.632), pr(0.324, 2.646), pr(0.298, 2.650)], n, id(), brass())
+    // Capital: two rows of lotus leaves on a bell, stepped cap over it.
+    m.lathe([pr(0.284, 3.076), pr(0.300, 3.082), pr(0.306, 3.096), pr(0.300, 3.110), pr(0.286, 3.116), pr(0.292, 3.140), pr(0.300, 3.240), pr(0.326, 3.360), pr(0.372, 3.440), pr(0.392, 3.456)], n, id(), brass())
+    if d < 2 {
+        let c: u64 = if d == 0 { 16 } else { 12 }
+        let w = 1.98 / fl(c)
+        for i in 0..c {
+            let a = fl(i) * std.f32.TAU / fl(c)
+            m.add(moved(both(frond_leaf(0.304, 3.180, 0.262, w * 1.05, 0.128, few(d, 4, 3, 1))), id().yaw(a + 3.1416 / fl(c))), bronze())
+            m.add(moved(both(frond_leaf(0.302, 3.112, 0.180, w, 0.066, few(d, 3, 2, 1))), id().yaw(a)), gilt())
+        }
+    }
+    m.lathe([pr(0.380, 3.452), pr(0.404, 3.456), pr(0.404, 3.484), pr(0.424, 3.488), pr(0.424, 3.520), pr(0.442, 3.524), pr(0.442, 3.556), pr(0.0, 3.556)], 8, id().yaw(0.3927), lacquer())
+    m.lathe([pr(0.440, 3.554), pr(0.456, 3.558), pr(0.460, 3.566), pr(0.460, 3.606), pr(0.454, 3.614), pr(0.440, 3.616)], 8, id().yaw(0.3927), brass())
+    m.lathe([pr(0.442, 3.615), pr(0.0, 3.615)], 8, id().yaw(0.3927), lacquer())
+    // From above the cap is a compass rose.
+    if d < 2 { for i in 0..16 { m.ray(fl(i) * 0.3927, 0.060, if i % 2 == 0 { 0.380 } else { 0.270 }, 0.003, if i % 2 == 0 { 0.020 } else { 0.012 }, 0.003, lying(0.0, 3.615, 0.0), gilt()) } }
+    m
+}
+@derive(Copy)
+struct Broken { k: f32 }
+impl bloodshot.SdfField for Broken {
+    fn dist(f: Broken, p: bloodshot.V3) -> f32 {
+        let a = std.f32.atan2(p.x, p.z)
+        let r = v(p.x, 0.0, p.z).length()
+        let u = (a * 20.0 / std.f32.TAU - (a * 20.0 / std.f32.TAU).floor()) * 2.0 - 1.0
+        let flute = 0.018 * (1.0 - u * u) * ramp(0.35, 0.42, p.y)
+        let shaft = r - 0.300 + flute
+        // The break: a few big conchoidal faces, then ripples and grain across them.
+        let w = v(p.x + 0.020 * (p.z * 21.0).sin(), p.y, p.z + 0.020 * (p.x * 19.0 + 1.0).sin())
+        let c = w.sub(v(0.0, 0.760, 0.0))
+        let b = c.dot(v(0.42, 0.88, 0.20).unit()) - 0.035
+        b = fmax(b, c.dot(v(-0.62, 0.76, 0.18).unit()) - 0.030)
+        b = fmax(b, c.dot(v(0.05, 0.80, -0.62).unit()) - 0.070)
+        b = fmax(b, c.dot(v(-0.10, 0.70, 0.75).unit()) - 0.110)
+        let bite = v(w.x - 0.16, w.y - 0.86, w.z - 0.15).length() - 0.150
+        let grain = 0.0045 * (w.x * 71.0 + w.y * 23.0).sin() * (w.z * 67.0 - w.y * 31.0).sin() + 0.0030 * (bite * 150.0).sin()
+        let d = smax(shaft, smax(b, 0.0 - bite, 0.012) + grain, 0.006)
+        // Cracks running down from the break.
+        let k1 = (a - 1.10 - 0.16 * (p.y * 17.0).sin()).abs() * r - 0.0045 * ramp(0.42, 0.80, p.y)
+        let k2 = (a + 1.90 - 0.12 * (p.y * 22.0 + 1.0).sin()).abs() * r - 0.0050 * ramp(0.50, 0.78, p.y)
+        d = fmax(d, 0.0 - fmax(fmin(k1, k2), 0.250 - r))
+        fmax(d, 0.330 - p.y) * 0.62 * f.k
+    }
+}
+/// Broken stump that replaces a column.
+fn column_stump(d: u32) -> Model needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let m = tier("column_stump", d)
+    m.plinth(d)
+    let raw = of(K_STONE, ink(168, 158, 150, 0.72))
+    m.add_with(sculpt(Broken { k: 1.0 }, v(-0.34, 0.32, -0.34), v(0.34, 1.10, 0.34), 0.0085, if d == 0 { 3600 } else if d == 1 { 1500 } else { 300 }, 46.0)?) { p, n => if n.y > 0.30 || v(p.x, 0.0, p.z).length() < 0.268 { raw } else { marble() } }
+    if d == 2 { return m }
+    // What held it up: rods, sheared and kinked.
+    let rust = alloy(104, 62, 44, 0.62)
+    let rods: [(f32, f32, f32, f32, f32); 5] = [(0.12, 0.06, 0.11, 0.05, 0.02), (-0.11, 0.12, 0.15, -0.09, 0.05), (0.03, -0.15, 0.19, 0.02, -0.05), (-0.15, -0.07, 0.07, -0.03, -0.09), (0.13, -0.10, 0.06, 0.11, -0.03)]
+    for r in rods {
+        let k = v(r.0 + r.3 * 0.2, 0.755 + r.2 * 0.55, r.1 + r.4 * 0.2)
+        let e = v(r.0 + r.3, 0.755 + r.2, r.1 + r.4)
+        m.hose([v(r.0, 0.50, r.1), v(r.0, 0.72, r.1), k, k.add(e.sub(k).mul(0.12)), e], 0.0105, segs(d, 7), rust)
+        if d == 0 { for q in 0..5 { m.add_at(bloodshot.mesh_torus(0.0108, 0.0022, 7, 4), along(k.add(e.sub(k).mul(fl(q) * 0.2 + 0.08)), e.sub(k)), rust) } }
+    }
+    for i in 0..few(d, 9, 5, 0) {
+        let a = fl(i) * 2.4 + 0.6
+        let s = 0.060 + 0.075 * dice(i, 4)
+        let t = lump(v(s * 1.3, s, s * 1.1), i.to_u32() + 11, 0.004)
+        m.add(moved(t, at(a.sin() * 0.385, 0.104 + s * 0.32, a.cos() * 0.385).yaw(a * 3.0).pitch(dice(i, 6))), if i % 3 == 0 { marble() } else { raw })
+    }
+    m
+}
+/// An irregular block with chipped edges.
+fn lump(size: bloodshot.V3, seed: u32, chip: f32) -> bloodshot.Mesh3D {
+    let c = bloodshot.Cleave3D.box(size)
+    let s: f32 = seed.to_f32() * 1.37 + 0.4
+    for i in 0..11 {
+        let a = s + i.to_f32() * 2.39
+        let y = ((i.to_f32() * 0.77 + s) * 1.9).sin()
+        let n = v(a.cos() * (1.0 - y * y * 0.8).sqrt(), y, a.sin() * (1.0 - y * y * 0.8).sqrt()).unit()
+        let ext = (n.x.abs() * size.x + n.y.abs() * size.y + n.z.abs() * size.z) * 0.5
+        c.clip(n, ext * (0.56 + 0.17 * (a * 3.1).sin()) - chip * 0.0)
+    }
+    // Knock the sharpest corners off along the axes between faces.
+    for i in 0..6 {
+        let a = s * 2.0 + i.to_f32() * 1.047
+        let n = v(a.cos(), 0.55 * (a * 1.7).sin(), a.sin()).unit()
+        let ext = (n.x.abs() * size.x + n.y.abs() * size.y + n.z.abs() * size.z) * 0.5
+        c.clip(n, ext * 0.70 - chip)
+    }
+    let t = bloodshot.Mesh3D {}
+    c.append_to(id(), mut t, 1.0)
+    t
+}
+
+// ── walls ───────────────────────────────────────────────────────────────────────────────────────────
+
+fn paper() -> Paint { of(K_PANEL, tinted(ink(230, 230, 230, 0.8))) }
+/// A pilaster on a bay seam: whole in the middle, half at either end.
+fn Model.pilaster(mut m: Model, i: u64, w: f32, y0: f32, y1: f32, z: f32, h: f32, p: Paint) {
+    let x = fl(i) - 1.0
+    let l = if i == 0 { 0.0 } else { 0.0 - w }
+    let r = if i == 2 { 0.0 } else { w }
+    m.bx(v(x + (l + r) * 0.5, (y0 + y1) * 0.5, z + h * 0.5), v(r - l, y1 - y0, h), 0.0, p)
+}
+fn wall(d: u32) -> Model {
+    let m = tier("wall", d)
+    m.bx(v(0.0, 1.900, 0.025), v(2.0, 3.800, 0.130), 0.0, ebony())
+    m.mold([0.090, 0.0, 0.154, 0.0, 0.154, 0.150, 0.146, 0.162, 0.146, 0.186, 0.132, 0.200, 0.122, 0.230, 0.106, 0.246, 0.090, 0.256], -1.0, 1.0, id(), lacquer())
+    m.bx(v(0.0, 0.122, 0.155), v(2.0, 0.016, 0.006), 0.0, brass())
+    // Chair rail: three reeds of brass on dark wood.
+    m.mold([0.090, 1.030, 0.118, 1.036, 0.130, 1.046, 0.130, 1.058, 0.120, 1.062], -1.0, 1.0, id(), ebony())
+    if d == 0 { m.mold([0.120, 1.062, 0.136, 1.066, 0.140, 1.073, 0.136, 1.080, 0.128, 1.082, 0.138, 1.086, 0.141, 1.093, 0.137, 1.100, 0.128, 1.102, 0.136, 1.106, 0.138, 1.112, 0.130, 1.120, 0.090, 1.124], -1.0, 1.0, id(), brass()) }
+    else { m.mold([0.120, 1.062, 0.140, 1.072, 0.140, 1.110, 0.090, 1.124], -1.0, 1.0, id(), brass()) }
+    for b in 0..2 {
+        let x = fl(b) - 0.5
+        // Dado: fielded burl panel.
+        m.casing_frame(0.800, 0.680, [0.0, 0.0, 0.0, 0.022, 0.012, 0.028, 0.024, 0.020, 0.034, 0.018, 0.046, 0.004], at(x, 0.645, 0.090), ebony())
+        m.casing_frame(0.690, 0.570, [0.0, 0.002, 0.040, 0.020, 0.046, 0.020, 0.40, 0.020], at(x, 0.645, 0.090), burl())
+        if d < 2 { m.casing_frame(0.722, 0.602, [0.0, 0.0, 0.0, 0.010, 0.008, 0.010, 0.008, 0.0], at(x, 0.645, 0.090), gilt()) }
+        // Papered field in a stepped frame.
+        m.bx(v(x, 2.160, 0.092), v(0.760, 1.960, 0.010), 0.0, paper())
+        m.casing_frame(0.860, 2.050, [0.0, 0.0, 0.0, 0.046, 0.010, 0.052, 0.018, 0.052, 0.018, 0.036, 0.032, 0.036, 0.032, 0.020, 0.046, 0.020, 0.046, 0.006], at(x, 2.160, 0.090), ebony())
+        m.casing_frame(0.826, 2.016, [0.0, 0.030, 0.0, 0.041, 0.005, 0.044, 0.010, 0.041, 0.010, 0.030], at(x, 2.160, 0.090), gilt())
+        if d < 2 {
+            m.casing_frame(0.772, 1.962, [0.0, 0.006, 0.0, 0.011, 0.004, 0.011, 0.004, 0.006], at(x, 2.160, 0.090), gilt())
+            // Sunrise in the head of each panel.
+            let o = at(x, 2.790, 0.097)
+            let k: u64 = if d == 0 { 9 } else { 7 }
+            for i in 0..k {
+                let u = fl(i) - fl(k - 1) * 0.5
+                let long = i % 2 == 0
+                m.ray(u * 2.70 / fl(k - 1), 0.074, (if long { 0.310 } else { 0.245 }) - 0.004 * u * u, 0.0042, if long { 0.0150 } else { 0.0095 }, 0.012, o, if long { gilt() } else { bronze() })
+            }
+            m.plate([-0.062, 0.0, 0.062, 0.0, 0.054, 0.030, 0.034, 0.050, 0.0, 0.058, -0.034, 0.050, -0.054, 0.030], 0.020, 0.008, o, gilt())
+            for s in 0..3 { let w = 0.300 - fl(s) * 0.085; m.bx(v(x, 2.778 - fl(s) * 0.022, 0.100), v(w, 0.012, 0.012), 0.0, if s == 1 { bronze() } else { gilt() }) }
+        }
+    }
+    for i in 0..3 {
+        m.pilaster(i, 0.064, 1.120, 3.260, 0.088, 0.044, burl())
+        m.pilaster(i, 0.040, 1.150, 3.200, 0.130, 0.018, ebony())
+        if d == 2 { continue }
+        m.pilaster(i, 0.011, 1.180, 3.120, 0.146, 0.010, gilt())
+        m.pilaster(i, 0.064, 0.256, 1.032, 0.088, 0.034, burl())
+        // Skyscraper head.
+        m.pilaster(i, 0.052, 3.090, 3.120, 0.146, 0.014, gilt()); m.pilaster(i, 0.040, 3.124, 3.150, 0.146, 0.020, gilt()); m.pilaster(i, 0.026, 3.154, 3.190, 0.146, 0.026, gilt())
+        m.pilaster(i, 0.052, 1.160, 1.176, 0.146, 0.010, gilt())
+    }
+    // Frieze, hidden light, cornice.
+    m.mold([0.090, 3.236, 0.112, 3.240, 0.120, 3.250, 0.120, 3.262, 0.108, 3.268, 0.108, 3.392, 0.122, 3.398, 0.126, 3.406], -1.0, 1.0, id(), ebony())
+    if d < 2 {
+        let k: u64 = if d == 0 { 20 } else { 10 }
+        for i in 0..k { m.bx(v((fl(i) + 0.5) * 2.0 / fl(k) - 1.0, 3.330, 0.112), v(1.08 / fl(k), 0.062, 0.018), 0.0, if d == 0 && i % 2 == 1 { bronze() } else { gilt() }) }
+    }
+    m.bx(v(0.0, 3.420, 0.130), v(2.0, 0.026, 0.040), 0.0, glow(255, 120, 70))
+    m.mold([0.110, 3.438, 0.178, 3.440, 0.186, 3.448, 0.186, 3.486, 0.178, 3.492], -1.0, 1.0, id(), brass())
+    m.mold([0.170, 3.490, 0.204, 3.496, 0.204, 3.534, 0.214, 3.542, 0.228, 3.566, 0.234, 3.600, 0.234, 3.660], -1.0, 1.0, id(), ebony())
+    m.mold([0.226, 3.656, 0.246, 3.660, 0.250, 3.668, 0.250, 3.690, 0.242, 3.698, 0.226, 3.700], -1.0, 1.0, id(), brass())
+    m.mold([0.226, 3.698, 0.214, 3.704, 0.214, 3.796, 0.206, 3.804, -0.040, 3.804], -1.0, 1.0, id(), ebony())
+    m.bx(v(0.0, 3.8045, 0.160), v(2.0, 0.003, 0.014), 0.0, gilt())
+    m
+}
+/// Outside: brick on a stone plinth, piers on the seams, corbels under a stone coping.
+fn wall_brick(d: u32) -> Model {
+    let m = tier("wall_brick", d)
+    let brick = paper()
+    let stone = of(K_STONE, ink(82, 78, 86, 0.62))
+    m.bx(v(0.0, 1.900, 0.015), v(2.0, 3.800, 0.110), 0.0, brick)
+    m.mold([0.070, 0.0, 0.156, 0.0, 0.156, 0.300, 0.150, 0.318, 0.120, 0.346, 0.112, 0.352, 0.070, 0.352], -1.0, 1.0, id(), stone)
+    for i in 0..3 {
+        if i == 1 { continue }
+        m.pilaster(i, 0.200, 0.340, 3.180, 0.060, 0.066, brick)
+        m.pilaster(i, 0.222, 0.350, 0.420, 0.060, 0.082, stone)
+        if d < 2 {
+            m.pilaster(i, 0.220, 3.110, 3.190, 0.060, 0.088, stone)
+            m.pilaster(i, 0.240, 3.190, 3.230, 0.060, 0.104, stone)
+        }
+    }
+    // String course and a sunk panel with an iron tie.
+    m.mold([0.070, 2.360, 0.098, 2.366, 0.106, 2.380, 0.106, 2.420, 0.094, 2.432, 0.070, 2.440], -0.800, 0.800, id(), stone)
+    if d < 2 {
+        for i in 0..2 { let s: f32 = if i == 0 { 0.785 } else { 2.356 }; m.bx_at(v(0.240, 0.028, 0.014), 0.004, rolled(at(0.0, 2.780, 0.082), s), iron()) }
+        m.stud(0.034, 0.022, seg(d, 10), facing(0.0, 2.780, 0.086), iron())
+        // Corbel table: cut stone brackets under the last courses.
+        for i in 0..8 { m.console([0.070, 3.250, 0.088, 3.256, 0.096, 3.290, 0.112, 3.330, 0.130, 3.400, 0.136, 3.440, 0.136, 3.516, 0.070, 3.518], fl(i) * 0.25 - 0.935, fl(i) * 0.25 - 0.815, 0.070, id(), stone) }
+    }
+    m.bx(v(0.0, 3.560, 0.070), v(2.0, 0.090, 0.140), 0.0, brick)
+    m.mold([0.120, 3.604, 0.186, 3.608, 0.196, 3.620, 0.196, 3.668, 0.184, 3.680, 0.150, 3.700, 0.130, 3.790, 0.110, 3.804, -0.040, 3.804], -1.0, 1.0, id(), stone)
+    m
+}
+/// Cut-away wall: what remains of a wall that would hide the action. Finished on both faces.
+fn wall_low(d: u32) -> Model {
+    let m = tier("wall_low", d)
+    m.bx(v(0.0, 0.500, 0.0), v(2.0, 1.000, 0.200), 0.0, ebony())
+    for f in 0..2 {
+        let o = id().yaw(if f == 0 { 0.0 } else { std.f32.PI })
+        m.mold([0.098, 0.0, 0.142, 0.0, 0.142, 0.130, 0.134, 0.142, 0.134, 0.160, 0.120, 0.176, 0.106, 0.200, 0.098, 0.206], -1.0, 1.0, o, lacquer())
+        m.bx(v(0.0, 0.104, if f == 0 { 0.1425 } else { -0.1425 }), v(2.0, 0.014, 0.005), 0.0, brass())
+        for b in 0..2 {
+            let x = fl(b) - 0.5
+            m.add_at(moved(block_mesh(0.700, 0.480, 0.010), at(x, 0.560, 0.102)), o, paper())
+            m.casing_frame(0.800, 0.580, [0.0, 0.0, 0.0, 0.026, 0.008, 0.032, 0.018, 0.032, 0.018, 0.020, 0.034, 0.018, 0.050, 0.004], o.compose(at(x, 0.560, 0.098)), burl())
+            if d < 2 { m.casing_frame(0.712, 0.492, [0.0, 0.004, 0.0, 0.014, 0.006, 0.014, 0.006, 0.004], o.compose(at(x, 0.560, 0.098)), gilt()) }
+        }
+        if d < 2 { for i in 0..3 {
+            let x = fl(i) - 1.0
+            let l: f32 = if i == 0 { 0.0 } else { -0.056 }
+            let r: f32 = if i == 2 { 0.0 } else { 0.056 }
+            let c = (l + r) * 0.5
+            m.bx_at(v(r - l, 0.700, 0.036), 0.0, o.compose(at(x + c, 0.560, 0.110)), ebony())
+            m.bx_at(v((r - l) * 0.55, 0.640, 0.012), 0.0, o.compose(at(x + c * 0.55, 0.560, 0.132)), burl())
+            m.bx_at(v((r - l) * 0.18, 0.560, 0.010), 0.0, o.compose(at(x + c * 0.18, 0.560, 0.142)), gilt())
+        } }
+        m.mold([0.098, 0.884, 0.116, 0.890, 0.124, 0.900, 0.124, 0.914, 0.112, 0.920], -1.0, 1.0, o, brass())
+        m.bx_at(v(2.0, 0.014, 0.012), 0.0, o.compose(at(0.0, 0.930, 0.108)), glow(255, 120, 70))
+        m.mold([0.100, 0.944, 0.138, 0.948, 0.150, 0.960, 0.150, 1.010, 0.144, 1.018], -1.0, 1.0, o, ebony())
+        m.mold([0.140, 1.016, 0.160, 1.020, 0.166, 1.032, 0.166, 1.052, 0.156, 1.066, 0.140, 1.071, -0.002, 1.071], -1.0, 1.0, o, nero())
+        if d < 2 { m.bx_at(v(2.0, 0.002, 0.010), 0.0, o.compose(at(0.0, 1.0715, 0.112)), gilt()) }
+    }
+    m
+}
+fn block_mesh(w: f32, h: f32, t: f32) -> bloodshot.Mesh3D { let m = bloodshot.Mesh3D {}; m.push_box_xform(v(w, h, t), id(), 1.0); m }
+/// Newel with a lantern: ends and corners of the low walls.
+fn wall_post(d: u32) -> Model {
+    let m = tier("wall_post", d)
+    m.bx(v(0.0, 0.090, 0.0), v(0.440, 0.180, 0.440), if d == 2 { 0.0 } else { 0.010 }, lacquer())
+    m.bx(v(0.0, 0.192, 0.0), v(0.424, 0.022, 0.424), 0.004, brass())
+    m.bx(v(0.0, 0.620, 0.0), v(0.360, 0.840, 0.360), 0.0, ebony())
+    m.bx(v(0.0, 1.050, 0.0), v(0.420, 0.050, 0.420), if d == 2 { 0.0 } else { 0.010 }, nero())
+    m.bx(v(0.0, 1.018, 0.0), v(0.392, 0.020, 0.392), 0.003, brass())
+    if d < 2 { for f in 0..4 {
+        let o = id().yaw(fl(f) * std.f32.HALF_PI)
+        m.casing_frame(0.300, 0.740, [0.0, 0.0, 0.0, 0.016, 0.008, 0.022, 0.018, 0.014, 0.026, 0.003], o.compose(at(0.0, 0.610, 0.180)), burl())
+        for k in 0..3 { let u = fl(k) - 1.0; m.bx_at(v(0.016, 0.560 - u.abs() * 0.120, 0.010), 0.0, o.compose(at(u * 0.040, 0.590 - u.abs() * 0.060, 0.186)), gilt()) }
+        m.ray(0.0, 0.0, 0.040, 0.020, 0.004, 0.008, o.compose(at(0.0, 0.875, 0.182)), gilt())
+    } }
+    // Lantern: frosted drum in four stepped fins.
+    m.lathe([pr(0.0, 1.074), pr(0.150, 1.074), pr(0.150, 1.092), pr(0.128, 1.096), pr(0.128, 1.110), pr(0.100, 1.114)], seg(d, 20), id(), brass())
+    m.add_with(bloodshot.Mesh3D.lathe_profile([pr(0.098, 1.112), pr(0.098, 1.200), pr(0.098, 1.290), pr(0.082, 1.294), pr(0.082, 1.380), pr(0.064, 1.384), pr(0.064, 1.440)], bloodshot.LatheOptions { segments: seg(d, 20) })) { p, _ => ember(ink(255, 178, 96, 0.5), 0.16 + 0.42 * ramp(0.15, 0.0, (p.y - 1.23).abs())) }
+    m.lathe([pr(0.066, 1.436), pr(0.078, 1.440), pr(0.078, 1.452), pr(0.050, 1.458), pr(0.030, 1.474), pr(0.012, 1.500), pr(0.0, 1.530)], seg(d, 16), id(), brass())
+    if d < 2 { for f in 0..4 { let o = id().yaw(fl(f) * std.f32.HALF_PI); m.bx_at(v(0.012, 0.330, 0.018), 0.003, o.compose(at(0.0, 1.270, 0.106)), brass()); m.bx_at(v(0.012, 0.190, 0.030), 0.003, o.compose(at(0.0, 1.200, 0.124)), brass()) } }
+    m
+}
+/// Brass screen that holds the lounge glass.
+fn glass_frame(d: u32) -> Model {
+    let m = tier("glass_frame", d)
+    for f in 0..2 {
+        let o = id().yaw(if f == 0 { 0.0 } else { std.f32.PI })
+        m.mold([0.0, 0.0, 0.076, 0.0, 0.076, 0.030, 0.064, 0.036, 0.064, 0.048, 0.046, 0.056, 0.030, 0.062, 0.010, 0.064], -1.0, 1.0, o, brass())
+        m.mold([0.006, 2.120, 0.026, 2.124, 0.032, 2.132, 0.032, 2.146, 0.044, 2.150, 0.050, 2.160, 0.050, 2.186, 0.042, 2.196, 0.028, 2.200, 0.022, 2.212, 0.0, 2.214], -1.0, 1.0, o, brass())
+        if d < 2 {
+            // Quarter fans in the top corners, a lozenge on the rail.
+            for s in 0..2 { let sx: f32 = if s == 0 { -1.0 } else { 1.0 }; for i in 0..5 { let a = (3.1416 + 0.16 + fl(i) * 0.315) * sx; m.ray(a, 0.050, 0.310 - 0.034 * (fl(i) - 2.0).abs(), 0.0028, 0.0085, 0.008, o.compose(at(0.952 * sx, 2.118, 0.004)), gilt()) } }
+            m.plate([0.0, -0.026, 0.050, 0.0, 0.0, 0.026, -0.050, 0.0], 0.010, 0.005, o.compose(at(0.0, 2.173, 0.050)), gilt())
+            for i in 0..2 { let x = fl(i) - 0.5; m.bx_at(v(0.050, 0.070, 0.016), 0.004, o.compose(at(x, 0.088, 0.016)), brass()); m.stud(0.009, 0.006, 8, o.compose(facing(x, 0.094, 0.024)), steel()) }
+        }
+    }
+    for i in 0..2 {
+        // Half posts: two screens side by side share one.
+        let s: f32 = if i == 0 { -1.0 } else { 1.0 }
+        m.bx(v(s * 0.980, 1.090, 0.0), v(0.040, 2.120, 0.062), 0.0, brass())
+        if d < 2 { m.bx(v(s * 0.988, 1.090, 0.0), v(0.024, 2.080, 0.088), 0.0, bronze()); m.bx(v(s * 0.994, 1.090, 0.0), v(0.012, 2.040, 0.104), 0.0, gilt()); m.bx(v(s * 0.980, 0.110, 0.0), v(0.056, 0.100, 0.110), 0.004, brass()); m.bx(v(s * 0.980, 2.226, 0.0), v(0.056, 0.030, 0.100), 0.004, brass()); m.bx(v(s * 0.988, 2.256, 0.0), v(0.036, 0.036, 0.064), 0.004, gilt()) }
+    }
+    m
+}
+
+// ── doors and hangings ──────────────────────────────────────────────────────────────────────────────
+
+/// One leaf, hinged at the origin, running along +X. Padded oxblood leather both sides.
+fn door(d: u32) -> Model {
+    let m = tier("door", d)
+    let hide = of(K_LEATHER, ink(122, 16, 30, 0.40))
+    m.bx(v(0.500, 1.120, 0.0), v(0.990, 2.240, 0.050), if d == 2 { 0.0 } else { 0.004 }, lacquer())
+    for s in 0..2 {
+        let z: f32 = if s == 0 { 1.0 } else { -1.0 }
+        let o = at(0.500, 0.0, 0.0).yaw(if s == 0 { 0.0 } else { std.f32.PI })
+        // Buttoned field, dying away into a roll at the edge.
+        let w: f32 = 0.800
+        let h: f32 = 1.780
+        if d < 2 {
+            m.add_at(relief(w, h, few(d, 18, 12, 1), few(d, 36, 24, 1)) { x, y =>
+                let e = fmin(w * 0.5 - x.abs(), h * 0.5 - y.abs())
+                0.034 * tufted(x, y, 0.1333, 0.1483) * ramp(0.0, 0.035, e) + 0.002
+            }, o.compose(at(0.0, 1.250, 0.024)), hide)
+            for j in 0..11 { for i in 0..5 {
+                let a = i.to_i32() - 2
+                let b = j.to_i32() - 5
+                if (a + b) % 2 != 0 { continue }
+                let x = a.to_f32() * 0.1333
+                let y = b.to_f32() * 0.1483
+                if x.abs() < 0.17 && (y - 0.37).abs() < 0.19 { continue }
+                m.stud(0.0105, 0.009, few(d, 9, 6, 5).to_u32(), o.compose(facing(x, 1.250 + y, 0.027)), brass())
+            } }
+        } else { m.bx_at(v(w, h, 0.030), 0.0, o.compose(at(0.0, 1.250, 0.030)), hide) }
+        m.casing_frame(0.860, 1.840, [0.0, 0.0, 0.0, 0.010, 0.006, 0.018, 0.018, 0.022, 0.030, 0.016, 0.034, 0.004], o.compose(at(0.0, 1.250, 0.024)), hide)
+        if d == 0 { for i in 0..56 {
+            let t = fl(i) / 56.0 * 5.28
+            let q = if t < 0.82 { v(t - 0.41, -0.90, 0.0) } else if t < 2.62 { v(0.41, t - 1.72, 0.0) } else if t < 3.44 { v(3.03 - t, 0.90, 0.0) } else { v(-0.41, 4.34 - t, 0.0) }
+            m.stud(0.0075, 0.006, 6, o.compose(facing(q.x, 1.250 + q.y, 0.040)), gilt())
+        } }
+        // Kick plate, porthole, pull.
+        m.bx_at(v(0.900, 0.230, 0.006), 0.002, o.compose(at(0.0, 0.165, 0.028)), alloy(206, 158, 84, 0.46))
+        m.bx_at(v(0.900, 0.012, 0.012), 0.003, o.compose(at(0.0, 0.284, 0.030)), gilt())
+        let n = seg(d, 30)
+        let p = o.compose(facing(0.0, 1.620, 0.0))
+        m.lathe([pr(0.176, 0.026), pr(0.182, 0.040), pr(0.180, 0.058), pr(0.168, 0.068), pr(0.156, 0.066), pr(0.150, 0.056), pr(0.142, 0.054), pr(0.138, 0.046)], n, p, brass())
+        m.lathe([pr(0.144, 0.054), pr(0.090, 0.060), pr(0.0, 0.063)], n, p, ember(ink(150, 66, 26, 0.05), 0.10))
+        if d < 2 {
+            for i in 0..8 { let a = fl(i) * 0.7854; m.stud(0.010, 0.007, 7, o.compose(facing(a.sin() * 0.168, 1.620 + a.cos() * 0.168, 0.066)), gilt()) }
+            for i in 0..3 { let u = fl(i) - 1.0; m.bx_at(v(0.0055, 0.270 - u.abs() * 0.050, 0.006), 0.0, o.compose(at(u * 0.070, 1.620, 0.066)), gilt()) }
+        }
+        let hx = 0.400 * z
+        let grip: Vec<bloodshot.V3> = [v(hx, 0.780, 0.030), v(hx, 0.785, 0.082), v(hx, 0.840, 0.096), v(hx, 1.080, 0.100), v(hx, 1.320, 0.096), v(hx, 1.375, 0.082), v(hx, 1.380, 0.030)]
+        m.add(moved(hose(curve(grip.view_of(), few(d, 4, 2, 1)).view_of(), 0.0145, 0.0145, segs(d, 9), false), o), brass())
+        if d < 2 { for y in [0.780f32, 1.380] { m.stud(0.034, 0.010, seg(d, 14), o.compose(facing(hx, y, 0.030)), brass()) }; for y in [0.860f32, 1.080, 1.300] { m.add_at(bloodshot.mesh_torus(0.0155, 0.0045, segs(d, 12), 5), o.compose(at(hx, y, 0.098)), gilt()) } }
+    }
+    if d < 2 { for y in [0.260f32, 1.120, 1.980] { m.tube(v(0.004, y - 0.060, 0.0), v(0.004, y + 0.060, 0.0), 0.017, 0.017, 9, brass()); m.stud(0.017, 0.016, 8, at(0.004, y + 0.060, 0.0), brass()) } }
+    m
+}
+/// Door case for a two-metre opening: stepped jambs and a lit sunburst over the head. Faces both ways.
+fn doorway(d: u32) -> Model {
+    let m = tier("doorway", d)
+    for s in 0..2 {
+        let sx: f32 = if s == 0 { -1.0 } else { 1.0 }
+        m.bx(v(1.120 * sx, 1.900, 0.030), v(0.236, 3.800, 0.330), 0.0, ebony())
+        m.bx(v(1.070 * sx, 1.560, 0.030), v(0.130, 3.120, 0.410), 0.0, burl())
+        m.bx(v(1.035 * sx, 1.400, 0.030), v(0.056, 2.800, 0.460), 0.0, ebony())
+        m.bx(v(1.120 * sx, 0.130, 0.030), v(0.276, 0.260, 0.480), if d == 2 { 0.0 } else { 0.008 }, lacquer())
+        m.bx(v(1.120 * sx, 0.270, 0.030), v(0.262, 0.020, 0.466), 0.0, brass())
+        if d < 2 { for f in 0..2 { let z: f32 = if f == 0 { 0.262 } else { -0.202 }; m.bx(v(1.035 * sx, 1.480, z), v(0.018, 2.300, 0.010), 0.0, gilt()); m.bx(v(1.090 * sx, 1.640, z * 0.0 + (if f == 0 { 0.238 } else { -0.178 })), v(0.012, 2.640, 0.010), 0.0, gilt())
+            for k in 0..3 { m.bx(v(1.070 * sx, 3.150 + fl(k) * 0.055, 0.030), v(0.116 - fl(k) * 0.030, 0.040, 0.426 - fl(k) * 0.030), 0.0, gilt()) } } }
+    }
+    m.bx(v(0.0, 3.060, 0.030), v(2.020, 1.480, 0.200), 0.0, ebony())
+    m.bx(v(0.0, 2.300, 0.030), v(2.020, 0.050, 0.330), 0.0, burl())
+    m.bx(v(0.0, 2.335, 0.030), v(2.020, 0.016, 0.350), 0.0, brass())
+    for f in 0..2 {
+        let o = at(0.0, 2.430, 0.030).yaw(if f == 0 { 0.0 } else { std.f32.PI }).compose(at(0.0, 0.0, 0.100))
+        // Fan light: warm glass wedges between brass ribs, in a stepped arch.
+        let k: u64 = if d == 0 { 11 } else { 7 }
+        for i in 0..k {
+            let a = (fl(i) - fl(k - 1) * 0.5) * 2.86 / fl(k)
+            let w = 1.40 / fl(k)
+            m.ray(a, 0.150, 0.780, 0.150 * w, 0.780 * w, 0.010, o, ember(ink(236, 112, 40, 0.35), if i % 2 == 0 { 0.17 } else { 0.095 }))
+            if d < 2 { m.ray(a - w, 0.120, 0.840, 0.0050, 0.0110, 0.024, o, gilt()) }
+        }
+        if d < 2 {
+            m.ray(1.43, 0.120, 0.840, 0.0050, 0.0110, 0.024, o, gilt())
+            m.plate([-0.140, 0.0, 0.140, 0.0, 0.122, 0.070, 0.078, 0.118, 0.0, 0.138, -0.078, 0.118, -0.122, 0.070], 0.036, 0.014, o, gilt())
+            for q in 0..3 {
+                let r = 0.850 + fl(q) * 0.050
+                let p: Vec<bloodshot.V3> = []
+                for i in 0..few(d, 19, 11, 3) { let a = (fl(i) / fl(few(d, 18, 10, 2)) - 0.5) * 2.90; p.push(v(a.sin() * r, a.cos() * r, 0.004)) }
+                m.add(moved(hose(p.view_of(), 0.011, 0.011, if d == 0 { 6 } else { 4 }, false), o), if q == 1 { bronze() } else { gilt() })
+            }
+        }
+        m.mold([0.0, 1.020, 0.050, 1.026, 0.060, 1.036, 0.060, 1.080, 0.090, 1.090, 0.110, 1.120, 0.116, 1.160, 0.116, 1.220], -1.240, 1.240, o, ebony())
+        m.mold([0.108, 1.216, 0.130, 1.222, 0.134, 1.232, 0.134, 1.250, 0.124, 1.260, 0.100, 1.262], -1.240, 1.240, o, brass())
+        m.mold([0.110, 1.260, 0.096, 1.266, 0.096, 1.366, 0.088, 1.374, -0.110, 1.374], -1.240, 1.240, o, ebony())
+    }
+    m
+}
+/// Velvet curtains, two metres across, tied back under a scalloped pelmet.
+fn curtain(d: u32) -> Model {
+    let m = tier("drape", d)
+    let cloth = velvet()
+    let nx = few(d, 44, 22, 8)
+    let ny = few(d, 18, 9, 3)
+    for s in 0..2 {
+        let sx: f32 = if s == 0 { -1.0 } else { 1.0 }
+        let g: Vec<Vec<bloodshot.V3>> = []
+        for j in 0..ny + 1 {
+            let y = 3.420 * fl(j) / fl(ny) + 0.012
+            // Full at the rail, drawn in at the tie, falling free below it.
+            let tie = std.f32.exp(0.0 - (y - 1.280) * (y - 1.280) * (if y > 1.28 { 1.15 } else { 3.2 }))
+            let wide = 0.965 - 0.700 * tie - (if y < 1.28 { 0.300 * (1.0 - tie) } else { 0.0 })
+            let deep = 0.030 + 0.026 * tie
+            let row: Vec<bloodshot.V3> = []
+            for i in 0..nx + 1 {
+                let u = fl(i) / fl(nx)
+                let f = (u * 7.0 * std.f32.TAU + 0.8 * (u * 9.0 + y * 0.8).sin()).sin()
+                let f2 = (u * 15.0 * std.f32.TAU + 1.0 + y).sin()
+                let x = 0.985 - wide * u
+                row.push(v((if s == 0 { 0.0 - x } else { x }), y - 0.020 * tie * u, 0.150 + deep * f + 0.008 * f2 + 0.040 * tie * (1.0 - (2.0 * u - 1.0) * (2.0 * u - 1.0))))
+            }
+            g.push(move row)
+        }
+        let t = bloodshot.mesh_loft(g.view_of(), bloodshot.LoftSpec { closed_u: false })
+        if s == 0 { m.add(t, cloth) } else { bloodshot.mesh_flip_winding(mut t); for i in 0..t.normals.len() { t.normals[i] = t.normals[i].mul(-1.0) }; m.add(t, cloth) }
+        if d < 2 {
+            // Tie-back rope and tassel.
+            let c: Vec<bloodshot.V3> = [v(0.985 * sx, 1.340, 0.120), v(0.950 * sx, 1.300, 0.236), v(0.840 * sx, 1.262, 0.262), v(0.735 * sx, 1.270, 0.226), v(0.705 * sx, 1.290, 0.130)]
+            m.hose(curve(c.view_of(), 3).view_of(), 0.016, segs(d, 7), of(K_SILK, ink(204, 152, 70, 0.45)))
+            m.lathe([pr(0.0, -0.220), pr(0.030, -0.216), pr(0.026, -0.120), pr(0.014, -0.070), pr(0.022, -0.056), pr(0.024, -0.036), pr(0.014, -0.020), pr(0.0, -0.014)], seg(d, 12), at(0.860 * sx, 1.262, 0.272), of(K_SILK, ink(204, 152, 70, 0.45)))
+        }
+    }
+    // Pelmet: a swagged skirt with fringe, under a stepped cap.
+    let px = few(d, 48, 24, 8)
+    let h: Vec<Vec<bloodshot.V3>> = []
+    for j in 0..4 { let t = fl(j) / 3.0; let row: Vec<bloodshot.V3> = []; for i in 0..px + 1 { let u = fl(i) / fl(px); let sw = (u * 4.0 * std.f32.PI).sin().abs(); row.push(v(u * 2.0 - 1.0, 3.500 - (1.0 - t) * (0.170 + 0.110 * sw), 0.232 + 0.012 * (u * 24.0 * std.f32.PI).sin() * (1.0 - t) + 0.020 * sw * (1.0 - t))) }; h.push(move row) }
+    m.add_with(bloodshot.mesh_loft(h.view_of(), bloodshot.LoftSpec { closed_u: false })) { p, _ => cloth }
+    if d < 2 { for i in 0..px { let u = (fl(i) + 0.5) / fl(px); let sw = (u * 4.0 * std.f32.PI).sin().abs(); m.bx(v(u * 2.0 - 1.0, 3.500 - (0.170 + 0.110 * sw) - 0.018, 0.246 + 0.018 * sw), v(1.25 / fl(px), 0.050, 0.008), 0.0, of(K_SILK, ink(204, 152, 70, 0.5))) } }
+    m.mold([0.0, 3.480, 0.236, 3.484, 0.262, 3.492, 0.262, 3.520, 0.252, 3.528, 0.252, 3.548, 0.276, 3.556, 0.276, 3.590, 0.262, 3.600, 0.0, 3.604], -1.010, 1.010, id(), burl())
+    m.bx(v(0.0, 3.506, 0.263), v(2.020, 0.012, 0.006), 0.0, gilt())
+    m.bx(v(0.0, 3.573, 0.277), v(2.020, 0.012, 0.006), 0.0, gilt())
+    m
+}
+/// Wall light: an opening fan of frosted glass in a brass holder. The origin is the middle of the back plate.
+fn sconce(d: u32) -> Model {
+    let m = tier("sconce", d)
+    let k: u64 = if d == 0 { 9 } else { 5 }
+    for i in 0..k {
+        let u = (fl(i) - fl(k - 1) * 0.5) / (fl(k - 1) * 0.5)
+        let a = u * 1.02
+        let w = 0.98 / fl(k)
+        let tilt = at(0.0, -0.060, 0.050).pitch(0.20)
+        let r1 = 0.330 - 0.070 * u * u
+        m.add_with(moved(plate_mesh([a.sin() * 0.05 - a.cos() * 0.05 * w, a.cos() * 0.05 + a.sin() * 0.05 * w, a.sin() * 0.05 + a.cos() * 0.05 * w, a.cos() * 0.05 - a.sin() * 0.05 * w, (a + w * 0.94).sin() * r1, (a + w * 0.94).cos() * r1, (a - w * 0.94).sin() * r1, (a - w * 0.94).cos() * r1], 0.018, 0.010, true), tilt.compose(at(0.0, 0.0, 0.026 * (1.0 - u * u))))) { p, _ => ember(ink(255, 158, 78, 0.5), 0.62 - 0.52 * ramp(-0.02, 0.24, p.y)) }
+    }
+    m.bx(v(0.0, -0.030, 0.016), v(0.110, 0.260, 0.032), if d == 2 { 0.0 } else { 0.006 }, brass())
+    if d < 2 {
+        m.bx(v(0.0, -0.040, 0.036), v(0.070, 0.300, 0.020), 0.005, bronze())
+        m.lathe([pr(0.0, -0.220), pr(0.012, -0.214), pr(0.016, -0.200), pr(0.010, -0.188), pr(0.022, -0.172), pr(0.040, -0.130), pr(0.074, -0.082), pr(0.086, -0.066), pr(0.086, -0.050), pr(0.076, -0.044)], seg(d, 18), at(0.0, 0.0, 0.076), brass())
+        for i in 0..3 { m.bx(v((fl(i) - 1.0) * 0.022, -0.036, 0.048), v(0.008, 0.240 - (fl(i) - 1.0).abs() * 0.050, 0.010), 0.0, gilt()) }
+    }
+    m
+}

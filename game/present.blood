@@ -1,0 +1,316 @@
+/// Turns state into a frame. Nothing here changes gameplay.
+namespace lw
+
+const FACE: [Tint; 6] = [
+    Tint { r: 1.0, g: 0.86, b: 0.62, glow: 1.0 }, Tint { r: 1.0, g: 0.14, b: 0.10, glow: 1.0 }, Tint { r: 0.18, g: 0.50, b: 1.0, glow: 1.0 }
+    Tint { r: 1.0, g: 0.70, b: 0.28, glow: 1.0 }, Tint { r: 1.0, g: 0.24, b: 0.10, glow: 1.0 }, Tint { r: 1.0, g: 0.10, b: 0.24, glow: 1.0 }
+]
+
+/// Walls between the camera and the player fade out; `z` is the wall line.
+fn Game.veil(g: Game, m: Mat) -> f32 {
+    if g.cam.mode != 0 { return 0.0 }
+    let p = g.act[0].p
+    let north_south = m.x.z.abs() > 0.5
+    if north_south { return 0.0 }
+    let dz = m.o.z - p.z
+    if dz < 0.2 { return 0.0 }
+    let near = 1.0 - ramp(6.5, 9.0, dz)
+    let side = 1.0 - ramp(9.0, 13.0, (m.o.x - p.x).abs())
+    0.88 * near * side
+}
+
+pub fn Game.present(mut g: Game) {
+    let f = Frame.new(MESH_COUNT)
+    g.frame_show()
+    let look = g.cam.look
+    let blink = if g.dark > 0.0 { if g.dark > 8.6 || g.dark < 0.5 { if (g.real * 40.0).sin() > 0.0 { mix(0.05, 0.8, sat(g.calm * 2.0 - 1.0)) } else { 0.05 } } else { 0.05 } } else { 1.0 }
+    let beat = g.beat
+    // ── static set ──
+    for q in g.floors {
+        f.put(Inst { mesh: M_FLOOR, m: Mat { x: v3(q.w, 0.0, 0.0), y: v3(0.0, 1.0, 0.0), z: v3(0.0, 0.0, q.d), o: v3(q.x, q.y, q.z) }, tint: Tint {}, mat: q.mat, flash: beat })
+    }
+    for d in g.decor {
+        if d.m.o.dist2(look) > 26.0 { continue }
+        // Overhead pieces: only from down in the room, and only the faces turned toward it.
+        if d.mesh >= M_CEILING && (g.cam.mode == 0 || (if d.mesh == M_FRIEZE { look.sub(d.m.o).dot(d.m.z) < 0.0 } else { g.cam.show.eye.y > d.m.o.y })) { continue }
+        let i = d
+        if d.mesh == M_WALL || d.mesh == M_NEON_VELVET || d.mesh == M_LAMP || d.mesh >= M_BRICK && d.mesh <= M_PIPES && d.mesh != M_NEON_EDGE { i.fade = g.veil(d.m) }
+        if d.mesh == M_NEON_BAR || d.mesh == M_NEON_EDGE || d.mesh == M_NEON_FAN || d.mesh == M_NEON_VELVET {
+            i.tint.glow = d.tint.glow * (if d.mesh == M_NEON_VELVET && (g.real * 9.0).sin() * (g.real * 23.0).sin() > 0.86 { 0.25 } else { 1.0 }) * (if d.m.o.x > 15.0 { blink * (0.72 + 0.45 * beat) } else { 1.0 })
+        }
+        f.put(i)
+    }
+    // ── props ──
+    for p in g.props {
+        if p.gone || p.p.dist2(look) > 24.0 { continue }
+        let o = v3(p.p.x, p.y, p.p.z)
+        let m = place(o, p.yaw)
+        if p.mesh == M_DOOR {
+            f.put(Inst { mesh: M_DOOR, m: place(o, p.yaw + p.tilt), tint: Tint {}, fade: if p.tag == GATE_HALL { 0.0 } else { g.veil(m) } })
+            continue
+        }
+        if p.mesh == M_PANE { f.put(Inst { mesh: M_PANE, m, tint: p.tint, flash: p.flash }); continue }
+        if p.tilt > 0.0 {
+            // Topple about the leading edge.
+            let ax = dir(p.td + std.f32.HALF_PI)
+            let lean = spin_about(ax, p.tilt)
+            m = lean.mul(place(V3 {}, p.yaw)).at(v3(o.x, o.y + p.tilt.sin() * (if p.hz > 0.0 { p.hz } else { p.r }) * 0.9, o.z))
+        }
+        let t = if p.mesh == M_COLUMN || p.mesh == M_STUMP || p.mesh == M_STATUE || p.mesh == M_TABLE || p.mesh == M_PLANT || p.mesh == M_SPEAKER { Tint {} } else if p.mesh == M_ARMCHAIR || p.mesh == M_BOOTH || p.mesh == M_STOOL { p.tint } else { Tint {} }
+        if p.mesh == M_MIRRORBALL { m = place(o, g.real * 0.5) }
+        if p.mesh == M_CHANDELIER { t.glow = 3.4 * blink }
+        if p.mesh == M_SPEAKER { t.glow = 1.0 + beat * 3.0; m = m.scale(1.0 + beat * 0.010, 1.0, 1.0 + beat * 0.02) }
+        if p.mesh == M_DJ { t.glow = 1.5 + beat * 3.0 }
+        // Some tables wear a cloth and some shelves are stocked differently. Looks only.
+        let mesh = if p.mesh == M_TABLE && (p.yaw * 7.0).sin() > 0.5 { M_TABLE_B } else if p.mesh == M_SHELF && (p.p.x * 1.571).cos() < 0.5 { M_SHELF_B } else { p.mesh }
+        // Whatever hangs from the ceiling turns to a ghost when the camera is far above it, so it never hides anyone below.
+        let ghost: f32 = if p.hung && p.fuse < 0.0 { 0.74 * ramp(1.5, 3.5, g.cam.show.eye.y - p.y) } else { 0.0 }
+        f.put(Inst { mesh, m, tint: t, flash: p.flash * 0.6, fade: ghost })
+    }
+    // ── cast ──
+    // A long night leaves more bodies than can be drawn. The newest forty stay in view; nothing in play changes.
+    let spare: u32 = 0
+    for a in g.act { if a.st == St.Dead { spare += 1 } }
+    spare = if spare > 40 { spare - 40 } else { 0 }
+    for k in 0..g.act.len() {
+        let a = g.act[k]
+        if k > 0 && a.st == St.Dead && spare > 0 { spare -= 1; continue }
+        if a.p.dist2(look) > 22.0 { continue }
+        // A blow held on screen trembles; the hands and whatever they hold tremble with it.
+        let shake = if a.shiver > 0.0 && !a.ragged { v3((g.real * 211.0).sin(), 0.0, (g.real * 173.0 + 1.0).sin()).mul(0.022 * a.shiver * (if g.stop > 0.0 { 1.0 } else { 0.35 })) } else { V3 {} }
+        let bone = f.skeleton(a.body.moved(shake))
+        let hot = FACE[a.kind.to_u64()]
+        let rim = if k == 0 { Tint { r: 0.55, g: 0.72, b: 1.0, glow: 0.80 + (if g.focus_on { 0.6 } else { 0.0 }) } }
+            else if a.st == St.Dead { Tint { glow: 0.0, ..hot } }
+            else if a.st == St.Dazed { Tint { r: 1.0, g: 0.80, b: 0.30, glow: 1.2 + (g.real * 12.0).sin() * 0.6 } }
+            else if a.tell > 0.0 && a.plan >= 2 { Tint { r: 1.0, g: 0.10, b: 0.06, glow: 2.0 } }
+            else { Tint { glow: 0.42, ..hot } }
+        f.put(Inst { mesh: a.kind, m: Mat {}, tint: Tint { glow: if a.st == St.Dead { 0.12 } else { 1.0 }, ..a.tint }, bone, flash: a.flash * mix(0.35, 1.0, g.calm), rim })
+        if a.st != St.Dead {
+            // Contact shadow for readability.
+            f.sprite(Sprite { p: v3(a.p.x, 0.02, a.p.z), size: 0.62 * a.scale, c: V3 {}, a: 0.5, v: V3 {}, kind: S_SHADE })
+        }
+        if a.arm != A_NONE && a.st != St.Dead {
+            let arm = arm_of(a.arm)
+            let m = a.body.hold(a.root, a.pose)
+            if arm.grip == Grip.Item {
+                // Items hang from the fist by their base.
+                let q = if a.arm == A_STOOL { 0.55 } else { 0.0 }
+                m = Mat { x: m.x, y: m.z, z: m.y.mul(-1.0), o: m.o.sub(m.z.mul(q)) }
+            }
+            m = m.at(m.o.add(shake))
+            // The charge window burns low as the magazine empties, and flares with each shot.
+            let charge = (if k == 0 && is_gun(a.arm) && a.reload <= 0.0 { mix(0.35, 1.6, sat(a.ammo.to_f32() / arm.mag.to_f32() * 1.6)) } else if a.reload > 0.0 { 0.25 } else { 1.6 }) + a.kick * 2.2
+            // A negative fade keeps the camera's cutaway off whatever is in somebody's hands.
+            f.put(Inst { mesh: arm.mesh, m, tint: Tint { glow: charge, ..arm.tint }, flash: if a.plan >= 2 && a.tell > 0.0 { 0.35 } else { 0.0 }, fade: -1.0 })
+            if arm.grip == Grip.Twin { f.put(Inst { mesh: arm.mesh, m: m.at(a.body.j[skel.HAND_L].add(m.z.mul(0.075)).add(shake)), tint: Tint { glow: charge, ..arm.tint }, fade: -1.0 }) }
+        }
+        if a.kind == K_WARDEN && a.guard > 0.0 && a.st != St.Dead {
+            let h = a.body.j[skel.HAND_L]
+            let back = a.kick * 0.10
+            f.put(Inst { mesh: M_SHIELD, m: frame(dir(a.yaw).add(v3(0.0, 0.08, 0.0)), v3(0.0, 1.0, 0.0)).at(h.add(dir(a.yaw).mul(0.10 - back)).add(v3(0.0, 0.02, 0.0)).add(shake)), tint: Tint { glow: 1.0 + a.kick * 2.0 }, flash: a.kick * 0.5, fade: -1.0 })
+        }
+    }
+    // ── loose weapons ──
+    for p in g.picks {
+        if p.p.dist2(look) > 20.0 { continue }
+        let arm = arm_of(p.arm)
+        let bob = if p.rest { 1.0 } else { 0.0 }
+        let rim = Tint { r: 1.0, g: 0.85, b: 0.55, glow: bob * (0.9 + (g.real * 4.0).sin() * 0.5) }
+        f.put(Inst { mesh: arm.mesh, m: euler(p.rot.x, p.rot.y, p.rot.z).at(p.p).scale(1.18, 1.18, 1.18), tint: Tint { glow: 1.6, ..arm.tint }, rim })
+        if p.rest { f.sprite(Sprite { p: v3(p.p.x, 0.05, p.p.z), size: 0.36, c: v3(0.9, 0.62, 0.26).mul(0.5), a: 0.55, v: V3 {}, kind: S_RING }) }
+    }
+    // ── afterimages ──
+    for q in g.ghosts {
+        let t = sat(q.t / 0.42)
+        let bone = f.skeleton(q.body)
+        f.put(Inst { mesh: K_VALE, m: Mat {}, tint: Tint { r: 0.06, g: 0.20, b: 1.0, glow: 0.9 }, bone, flash: 0.0, fade: 0.52 + 0.43 * (1.0 - t), rim: Tint { r: 0.08, g: 0.34, b: 1.0, glow: 11.0 * t } })
+    }
+    g.fx.draw(mut f, g.calm)
+    // Rain over the street, from the clock alone: nothing here may touch a random stream.
+    if look.z > 27.0 {
+        for i in 0..170 {
+            let k = i.to_f32()
+            let a = (k * 0.6180).fract()
+            let b = (k * 0.4142).fract()
+            let y = 7.0 - (g.time * (1.35 + 0.3 * a) + (k * 0.7549).fract()).fract() * 7.4
+            f.sprite(Sprite { p: v3(3.2 + a * 9.6, y, 30.5 + b * 9.4), size: 0.0045, c: v3(0.50, 0.60, 0.80).mul(0.55), a: 0.55, v: v3(0.03, 0.52, 0.02), kind: S_ARC })
+        }
+    }
+    // ── what can hurt, over everything that only looks good ──
+    // Aim lasers: thin while tracking, bright as they commit.
+    for k in 1..g.act.len() {
+        let a = g.act[k]
+        if a.plan != 1 || a.tell <= 0.0 || a.st == St.Dead || a.arm == A_NONE || a.p.dist2(look) > 22.0 { continue }
+        let s = g.muzzle(k)
+        let r = g.solids.ray(v3(s.x, 1.22, s.z), dir(a.yaw), 22.0, F_SHOT)
+        let heat = 1.0 - sat(a.tell / 0.5)
+        let c = v3(5.0, 0.30, 0.22).mul(0.35 + heat * 1.4)
+        f.sprite(Sprite { p: s, size: 0.006 + heat * 0.009, c, a: 0.55 + 0.45 * heat, v: dir(a.yaw).mul(r.t), kind: S_LASER })
+        // Where it lands.
+        if r.hit { f.sprite(Sprite { p: v3(s.x, s.y, s.z).add(dir(a.yaw).mul(r.t - 0.04)), size: 0.07 + heat * 0.05, c: c.mul(0.7), a: 1.0, v: V3 {}, kind: S_GLOW }) }
+    }
+    // ── bullets ──
+    for s in g.shots {
+        let t = v3(s.tint.r, s.tint.g, s.tint.b)
+        if s.blade {
+            f.put(Inst { mesh: M_RAPIER, m: frame(s.d, v3(0.0, 1.0, 0.0)).at(v3(s.p.x, s.y0, s.p.z)), tint: Tint { glow: 0.35, ..s.tint }, rim: Tint { glow: 1.3, ..s.tint }, fade: -1.0 })
+            f.sprite(Sprite { p: v3(s.p.x, s.y0, s.p.z), size: 0.034, c: t.mul(2.6), a: 1.0, v: s.d.mul(-0.9), kind: S_TRACER })
+            continue
+        }
+        let gone = s.p.dist2(s.from)
+        let run = fmin(gone, if s.arm == A_HALO { 1.4 } else if s.mine { 2.6 } else { 1.1 })
+        // Tracers start at the real muzzle and settle onto the flight line.
+        let y = mix(s.y0, 1.22, sat(gone * 0.25))
+        let at = v3(s.p.x, y, s.p.z)
+        if s.mine {
+            // Rounds cool as they go: white at the muzzle, colour by the far wall.
+            let cool = mix(1.0, 0.45, sat(gone / 14.0))
+            f.sprite(Sprite { p: at, size: (if s.arm == A_HALO { 0.045 } else if arm_of(s.arm).pellets > 1 { 0.014 } else { 0.022 }) * mix(0.8, 1.0, cool), c: t.mul(8.0 * cool), a: 1.0, v: s.d.mul(0.0 - run), kind: S_TRACER })
+            if s.arm == A_HALO { f.sprite(Sprite { p: at, size: 0.26, c: t.mul(1.3), a: 1.0, v: V3 {}, kind: S_GLOW }) }
+        } else {
+            f.sprite(Sprite { p: at, size: 0.052, c: t.mul(6.0), a: 1.0, v: s.d.mul(0.0 - run), kind: S_TRACER })
+            f.sprite(Sprite { p: at, size: 0.150, c: t.mul(5.0), a: 1.0, v: V3 {}, kind: S_BULLET })
+        }
+    }
+    g.fx.tells(mut f)
+    // Marks under chandeliers.
+    for p in g.props { if p.hung && !p.gone && p.fuse < 0.0 && g.story.fighting && !p.ball { f.sprite(Sprite { p: v3(p.p.x, 0.03, p.p.z), size: 1.15, c: v3(1.0, 0.6, 0.25).mul(0.28), a: 0.5, v: V3 {}, kind: S_RING }) } }
+    g.light_up(mut f, blink)
+    f.finish(g.fx.decals.view_of())
+    g.frame = move f
+    g.write_hud()
+}
+fn spin_about(k: V3, a: f32) -> Mat {
+    let (s, c) = a.sin_cos()
+    Mat { x: turn_vec(v3(1.0, 0.0, 0.0), k, s, c), y: turn_vec(v3(0.0, 1.0, 0.0), k, s, c), z: turn_vec(v3(0.0, 0.0, 1.0), k, s, c) }
+}
+fn turn_vec(v: V3, k: V3, s: f32, c: f32) -> V3 { v.mul(c).add(k.cross(v).mul(s)).add(k.mul(k.dot(v) * (1.0 - c))) }
+
+fn Game.light_up(mut g: Game, mut f: Frame, blink: f32) {
+    let look = g.cam.look
+    let c = g.frame_cam(mut f)
+    let _ = c
+    // The four spots nearest the action get shadow maps.
+    let best: [i32; 4] = [-1; 4]
+    let bs: [f32; 4] = [1.0e9; 4]
+    let list: Vec<Light> = []
+    for l in g.lamps {
+        if l.prop >= 0 && (g.props[l.prop.to_u64()].gone || g.props[l.prop.to_u64()].fuse >= 0.0) { continue }
+        let q = l.l
+        let k: f32 = 1.0
+        let t = g.real
+        match l.kind {
+            1 => { k = if (t * 7.0 + l.seed).sin() * (t * 17.0 + l.seed * 3.0).sin() > 0.82 { 0.35 } else { 1.0 } }
+            2 => {
+                let a = t * 0.55 + l.seed
+                let at = v3(31.0 + (a * 1.3).sin() * 6.0, 0.0, 20.5 + (a * 0.9 + 1.0).cos() * 4.6)
+                q.d = at.sub(q.p).unit()
+                k = 0.55 + g.beat * 0.6
+            }
+            3 => { k = 0.35 + g.beat * 1.1 }
+            _ => {}
+        }
+        if l.zone == 3 { k = k * blink; if g.story.intro > 0.0 { k = k * (if l.kind == 2 { 1.0 } else { 0.25 }) } }
+        if l.kind == 2 && g.story.intro > 0.0 && g.story.boss > 0 { q.d = g.act[g.story.boss].p.sub(q.p).unit(); k = 1.3 }
+        q.c = q.c.mul(k)
+        if l.l.p.dist2(look) > 24.0 + l.l.r { continue }
+        list.push(q)
+        if q.spot {
+            let d = (if l.kind == 2 { 0.0 } else { 6.0 }) + q.p.add(q.d.mul(4.0)).dist2(look)
+            let id = (list.len() - 1).to_i32()
+            for s in 0..4 {
+                if d < bs[s] {
+                    for r in 0..3 - s { bs[3 - r] = bs[2 - r]; best[3 - r] = best[2 - r] }
+                    bs[s] = d
+                    best[s] = id
+                    break
+                }
+            }
+        }
+    }
+    for s in 0..4 { if best[s] >= 0 { list[best[s].to_u64()].shadow = s.to_f32() } }
+    // Priority order: transient lights first so they always make it into the grid.
+    for q in g.flares { f.light(Light { p: q.p, r: q.r, c: q.c.mul(sat(q.t / q.max * 1.5) * mix(0.25, 1.0, g.calm)), fog: 0.35 }) }
+    // Rounds light the room they cross, not the hand that fired them; a spread shares one round's light.
+    for s in g.shots { if f.lights.len() < 14 && s.p.dist2(look) < 14.0 { f.light(Light { p: v3(s.p.x, 1.1, s.p.z), r: 2.6, c: v3(s.tint.r, s.tint.g, s.tint.b).mul((if s.blade { 1.5 } else if s.mine { 5.0 } else { 6.5 }) / fmax(arm_of(s.arm).pellets.to_f32(), 1.0).sqrt() * sat(s.p.dist2(s.from) / 1.6) * mix(0.35, 1.0, g.calm)), fog: 0.0 }) } }
+    let me = g.act[0]
+    // A soft follow light keeps Vale and the nearest threats legible in the blackout.
+    f.light(Light { p: me.p.add(v3(0.0, 2.6, 1.2)), r: 5.6, c: v3(0.62, 0.74, 1.0).mul(if blink < 1.0 { 10.0 } else { 8.5 }), fog: 0.0 })
+    for l in list { f.light(l) }
+    let m: [M4; 4] = [ident(); 4]
+    for l in f.lights {
+        if l.shadow < 0.0 { continue }
+        let up = if l.d.y.abs() > 0.95 { v3(0.0, 0.0, 1.0) } else { v3(0.0, 1.0, 0.0) }
+        let wide = std.f32.acos(clamp(l.outer, -1.0, 1.0)) * 2.0 + 0.06
+        m[l.shadow.to_u64()] = persp(fmin(wide, 2.6), 1.0, 0.35, l.r + 2.0).mul(view_of(l.p, frame(l.d, up)))
+    }
+    for s in 0..4 { for v in m[s].e { f.cam.push(v) } }
+    f.cam.push(g.loud); f.cam.push(g.flow.m * 0.01); f.cam.push(if g.focus_on { 1.0 } else { 0.0 }); f.cam.push(1.0 - blink)
+    // Who is disturbing the water: x, z, speed, 1; unused slots end in -1.
+    let n: u64 = 0
+    for a in g.act {
+        if n == 12 { break }
+        if a.st == St.Dead || a.p.dist2(look) > 18.0 { continue }
+        f.cam.push(a.p.x); f.cam.push(a.p.z); f.cam.push(sat(a.v.len2() / 5.0)); f.cam.push(1.0)
+        n += 1
+    }
+    for _ in n..12 { put3(mut f.cam, V3 {}, -1.0) }
+    n = 0
+    for q in g.floors { if q.mat == 6.0 && n < 6 { f.cam.push(q.x); f.cam.push(q.z); f.cam.push(q.x + q.w); f.cam.push(q.z + q.d); n += 1 } }
+    for _ in n..6 { put3(mut f.cam, V3 {}, 0.0) }
+}
+fn ident() -> M4 { M4 { e: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] } }
+
+fn put3(mut o: Vec<f32>, v: V3, w: f32) { o.push(v.x); o.push(v.y); o.push(v.z); o.push(w) }
+fn Game.frame_cam(g: Game, mut f: Frame) -> bool {
+    f.cam.clear()
+    let v = g.cam.show
+    for e in v.matrix().e { f.cam.push(e) }
+    let t = (v.fov * 0.5).tan()
+    put3(mut f.cam, v.eye, g.real)
+    put3(mut f.cam, v.f.x.mul(-1.0), t * v.aspect)
+    put3(mut f.cam, v.f.y, t)
+    put3(mut f.cam, v.f.z, g.dark)
+    put3(mut f.cam, g.act[0].p, g.beat)
+    let a = g.act[0]
+    f.cam.push(g.cam.letter); f.cam.push(g.cam.pulse); f.cam.push(1.0 - g.ts); f.cam.push(if a.st == St.Dead { 1.0 } else { 1.0 - ramp(0.0, 0.45, a.hp / a.max) })
+    let sun = v3(-0.36, -0.86, -0.36).unit()
+    put3(mut f.cam, sun, 0.55)
+    // Snap the shadow frustum to texels so edges stay still.
+    let step: f32 = 40.0 / 2048.0
+    let o = v3((g.cam.look.x / step).floor() * step, 0.0, (g.cam.look.z / step).floor() * step)
+    for e in ortho(40.0, 40.0, 1.0, 50.0).mul(view_of(o.sub(sun.mul(25.0)), frame(sun, v3(0.0, 0.0, -1.0)))).e { f.cam.push(e) }
+    true
+}
+
+fn Game.project(g: Game, p: V3) -> (f32, f32) {
+    let m = g.cam.show.matrix().e
+    let w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15]
+    if w < 0.1 { return (9.0, 9.0) }
+    ((m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]) / w, (m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]) / w)
+}
+/// Flat HUD state; web/hud.js knows the order.
+fn Game.write_hud(mut g: Game) {
+    let a = g.act[0]
+    let f = g.flow
+    let (px, py) = g.project(g.prompt_at)
+    let boss: f32 = if g.story.boss > 0 { fmax(g.act[g.story.boss].hp / g.act[g.story.boss].max, 0.0) } else { -1.0 }
+    let bstag: f32 = if g.story.boss > 0 { sat(g.act[g.story.boss].stag / g.act[g.story.boss].stag_max) } else { 0.0 }
+    let gr = f.grade(g.story.par)
+    let (vx, vy) = g.project(v3(a.p.x, 1.0, a.p.z))
+    let kinds: f32 = 0.0
+    for u in f.used { if u > 0 { kinds += 1.0 } }
+    let intensity = sat(g.alive_foes().to_f32() * 0.12 + f.m * 0.007)
+    let tail: u32 = (if g.focus_on { 1 } else { 0 }) + (if g.story.fighting { 2 } else { 0 }) + (if g.story.over { 4 } else { 0 }) + (if a.st == St.Dead { 8 } else { 0 })
+    g.hud.clear()
+    let aim = arm_of(a.arm)
+    for x in [
+        sat(a.hp / a.max), a.arm.to_f32(), a.ammo.to_f32(), a.mags.to_f32(), if a.reload > 0.0 { 1.0 - a.reload / aim.reload } else { 0.0 }, f.m, f.rank.to_f32(), g.focus
+        f.combo.to_f32(), sat(f.combo_t / 3.4), f.score, f.mult(), g.prompt.to_f32(), px, py, boss
+        bstag, g.story.stage.to_f32(), g.story.wave.to_f32(), tail.to_f32(), g.alive_foes().to_f32(), g.cam.letter, g.ts, intensity
+        gr.style, gr.tempo, gr.grace, gr.aim, gr.flow, gr.total, gr.letter.to_f32(), f.time
+        f.kills.to_f32(), f.best.to_f32(), f.perfect.to_f32(), f.finishers.to_f32(), f.counters.to_f32(), f.hits.to_f32(), f.breaks.to_f32(), kinds
+        f.fired.to_f32(), f.landed.to_f32(), a.hol.to_f32(), aim.mag.to_f32(), vx, vy, g.real, f.peak.to_f32()
+    ] { g.hud.push(x) }
+}

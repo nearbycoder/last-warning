@@ -1,0 +1,104 @@
+/// Mesh ids are indices into this table; the host matches the names against the GLB library.
+/// Names starting with `#` are drawn by special pipelines (floors, glass, neon-lit panes).
+namespace lw
+
+/// Length of `MESHES`. `names()` in web/js/sim.js repeats it.
+pub const MESH_COUNT: u64 = 92
+pub const MESHES: [str; 92] = [
+    "vale", "enforcer", "runner", "duelist", "warden", "maitre", "w_kite", "w_magistrate", "w_hornet", "w_verdict",
+    "w_lancer", "w_halo", "w_baton", "w_rapier", "w_cue", "w_shield", "table", "table_low", "stool", "armchair",
+    "booth", "bar", "shelf", "bucket", "column", "column_stump", "wall", "wall_low", "wall_post", "glass_frame",
+    "door", "speaker", "dj", "lamp", "truss", "mirrorball", "chandelier", "plant", "stanchion", "neon_velvet",
+    "neon_fan", "neon_bar", "breaker", "casing", "cube", "orb", "bottle_a", "bottle_b", "bottle_c", "statue",
+    "chunk_a", "chunk_b", "chunk_c", "shard_a", "shard_b", "#floor", "#pane", "#wave",
+    "table_b", "shelf_b", "wall_brick", "doorway", "drape", "sconce", "pendant", "neon_edge", "picture_a", "picture_b",
+    "poster", "mirror", "clock", "coats", "pipes", "rug", "carpet", "cables", "litter", "confetti",
+    "papers", "drain", "bin", "crates", "kerb", "barware_a", "barware_b", "counter", "flowers",
+    "coping", "ceiling", "joists", "frieze", "hanger"
+]
+pub const M_VALE: u32 = 0
+pub const M_KITE: u32 = 6
+pub const M_MAGISTRATE: u32 = 7
+pub const M_HORNET: u32 = 8
+pub const M_VERDICT: u32 = 9
+pub const M_LANCER: u32 = 10
+pub const M_HALO: u32 = 11
+pub const M_BATON: u32 = 12
+pub const M_RAPIER: u32 = 13
+pub const M_CUE: u32 = 14
+pub const M_SHIELD: u32 = 15
+pub const M_TABLE: u32 = 16
+pub const M_TABLE_LOW: u32 = 17
+pub const M_STOOL: u32 = 18
+pub const M_ARMCHAIR: u32 = 19
+pub const M_BOOTH: u32 = 20
+pub const M_BAR: u32 = 21
+pub const M_SHELF: u32 = 22
+pub const M_BUCKET: u32 = 23
+pub const M_COLUMN: u32 = 24
+pub const M_STUMP: u32 = 25
+pub const M_WALL: u32 = 26
+pub const M_WALL_LOW: u32 = 27
+pub const M_POST: u32 = 28
+pub const M_FRAME: u32 = 29
+pub const M_DOOR: u32 = 30
+pub const M_SPEAKER: u32 = 31
+pub const M_DJ: u32 = 32
+pub const M_LAMP: u32 = 33
+pub const M_TRUSS: u32 = 34
+pub const M_MIRRORBALL: u32 = 35
+pub const M_CHANDELIER: u32 = 36
+pub const M_PLANT: u32 = 37
+pub const M_STANCHION: u32 = 38
+pub const M_NEON_VELVET: u32 = 39
+pub const M_NEON_FAN: u32 = 40
+pub const M_NEON_BAR: u32 = 41
+pub const M_BREAKER: u32 = 42
+pub const M_CASING: u32 = 43
+pub const M_CUBE: u32 = 44
+pub const M_ORB: u32 = 45
+pub const M_BOTTLE: u32 = 46
+pub const M_STATUE: u32 = 49
+pub const M_CHUNK_A: u32 = 50
+pub const M_CHUNK_B: u32 = 51
+pub const M_CHUNK_C: u32 = 52
+pub const M_SHARD: u32 = 53
+pub const M_FLOOR: u32 = 55
+pub const M_PANE: u32 = 56
+pub const M_WAVE: u32 = 57
+// Dressing: drawn from `Game.decor`, never solid.
+pub const M_TABLE_B: u32 = 58
+pub const M_SHELF_B: u32 = 59
+pub const M_BRICK: u32 = 60
+pub const M_DOORWAY: u32 = 61
+pub const M_DRAPE: u32 = 62
+pub const M_SCONCE: u32 = 63
+pub const M_PENDANT: u32 = 64
+pub const M_NEON_EDGE: u32 = 65
+pub const M_PICTURE_A: u32 = 66
+pub const M_PICTURE_B: u32 = 67
+pub const M_POSTER: u32 = 68
+pub const M_MIRROR: u32 = 69
+pub const M_CLOCK: u32 = 70
+pub const M_COATS: u32 = 71
+pub const M_PIPES: u32 = 72
+pub const M_RUG: u32 = 73
+pub const M_CARPET: u32 = 74
+pub const M_CABLES: u32 = 75
+pub const M_LITTER: u32 = 76
+pub const M_CONFETTI: u32 = 77
+pub const M_PAPERS: u32 = 78
+pub const M_DRAIN: u32 = 79
+pub const M_BIN: u32 = 80
+pub const M_CRATES: u32 = 81
+pub const M_KERB: u32 = 82
+pub const M_BARWARE_A: u32 = 83
+pub const M_BARWARE_B: u32 = 84
+pub const M_COUNTER: u32 = 85
+pub const M_FLOWERS: u32 = 86
+pub const M_COPING: u32 = 87
+// From here on: overhead pieces, drawn only when the camera is down in the room.
+pub const M_CEILING: u32 = 88
+pub const M_JOISTS: u32 = 89
+pub const M_FRIEZE: u32 = 90
+pub const M_HANGER: u32 = 91

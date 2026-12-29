@@ -1,0 +1,315 @@
+/// The destructible world. Every prop is described once here: its footprint, height, toughness and what it
+/// does when hit, kicked, shot or thrown.
+namespace lw
+
+/// Make a prop with the right collider for its mesh.
+fn spec(mesh: u32, p: V3, yaw: f32) -> Prop {
+    let b = Prop { mesh, p, yaw }
+    let wood = rgb(0.20, 0.10, 0.06)
+    match mesh {
+        M_TABLE => Prop { r: 0.42, top: 0.80, hp: 26.0, loose: true, flags: F_WALK | F_SHOT | F_VAULT, tint: rgb(0.35, 0.34, 0.36), ..b }
+        M_TABLE_LOW => Prop { hx: 0.55, hz: 0.31, top: 0.42, hp: 22.0, loose: true, flags: F_WALK | F_VAULT, tint: wood, ..b }
+        M_STOOL => Prop { r: 0.20, top: 0.78, hp: 14.0, loose: true, flags: F_WALK, tint: rgb(0.50, 0.03, 0.06), ..b }
+        M_ARMCHAIR => Prop { hx: 0.42, hz: 0.40, top: 0.83, hp: 45.0, loose: true, flags: F_WALK | F_SHOT | F_VAULT, tint: rgb(0.42, 0.02, 0.05), ..b }
+        M_BOOTH => Prop { hx: 0.99, hz: 0.41, top: 1.05, hp: 140.0, flags: F_WALK | F_SHOT | F_VAULT, tint: rgb(0.40, 0.015, 0.04), ..b }
+        M_BAR => Prop { hx: 1.0, hz: 0.38, top: 1.10, flags: F_WALK | F_SHOT | F_VAULT, ..b }
+        M_SHELF => Prop { hx: 1.0, hz: 0.20, top: 2.63, ..b }
+        M_COLUMN => Prop { r: 0.44, top: 3.6, hp: 150.0, tint: rgb(0.55, 0.53, 0.52), ..b }
+        M_STUMP => Prop { r: 0.42, top: 1.0, flags: F_WALK | F_SHOT | F_VAULT, ..b }
+        M_PANE => Prop { hx: 1.0, hz: 0.05, top: 2.1, hp: 1.0, flags: F_WALK | F_SHOT | F_GLASS, tint: rgb(0.55, 0.75, 0.90), ..b }
+        M_DOOR => Prop { hx: 0.5, hz: 0.07, top: 2.2, ..b }
+        M_SPEAKER => Prop { hx: 0.46, hz: 0.38, top: 2.1, hp: 46.0, tint: rgb(0.10, 0.10, 0.11), ..b }
+        M_DJ => Prop { hx: 1.40, hz: 0.45, top: 1.17, flags: F_WALK | F_SHOT | F_VAULT, ..b }
+        M_PLANT => Prop { r: 0.34, top: 1.2, hp: 24.0, loose: true, tint: rgb(0.30, 0.29, 0.30), ..b }
+        M_STANCHION => Prop { r: 0.15, top: 1.0, hp: 30.0, flags: F_WALK | F_VAULT, ..b }
+        M_STATUE => Prop { r: 0.42, top: 2.3, hp: 90.0, tint: rgb(0.62, 0.60, 0.58), ..b }
+        M_BREAKER => Prop { hx: 0.30, hz: 0.12, top: 1.8, hp: 6.0, ..b }
+        M_CHANDELIER => Prop { r: 1.1, top: 0.0, flags: 0, hung: true, y: 3.3, ..b }
+        M_MIRRORBALL => Prop { r: 0.62, top: 0.0, flags: 0, hung: true, y: 4.7, ball: true, ..b }
+        M_BUCKET => Prop { r: 0.13, top: 0.36, hp: 9.0, loose: true, flags: 0, ..b }
+        _ => Prop { flags: 0, hp: 2.0, ..b }
+    }
+}
+pub fn Game.prop(mut g: Game, mesh: u32, x: f32, z: f32, yaw: f32) -> u64 {
+    g.props.push(spec(mesh, v3(x, 0.0, z), yaw))
+    g.props.len() - 1
+}
+
+/// Rebuild collision from level geometry plus whatever props still stand.
+pub fn Game.rebuild(mut g: Game) {
+    g.solids.clear()
+    for s in g.fixed { g.solids.add(s) }
+    for i in 0..g.props.len() {
+        let p = g.props[i]
+        if p.gone || p.flags == 0 || p.y > 0.3 || p.hung { continue }
+        let c = if p.mesh == M_DOOR { p.p.add(v3(0.5, 0.0, 0.0).yaw(p.yaw)) } else { p.p }
+        g.solids.add(Solid { c, hx: if p.hz > 0.0 { p.hx } else { p.r }, hz: p.hz, yaw: p.yaw, top: p.top, flags: p.flags, prop: (i + 1).to_u32() })
+    }
+}
+
+/// Something struck prop `i` from direction `d`.
+pub fn Game.hurt_prop(mut g: Game, i: u64, dmg: f32, d: V3, at: V3, mine: bool) {
+    let p = g.props[i]
+    if p.gone { return }
+    p.flash = 1.0
+    p.mine = mine
+    p.hp -= dmg
+    if p.mesh == M_BREAKER && p.fuse < 0.0 { g.props[i] = p; g.blackout(i, mine); return }
+    if p.hp <= 0.0 && p.mesh == M_SPEAKER && p.fuse < 0.0 {
+        // Overload: a readable beat before it goes.
+        p.fuse = 0.55
+        g.play(S_POWER, p.p, 0.8, 1.5)
+        g.props[i] = p
+        return
+    }
+    if p.loose && p.fuse < 0.0 { p.v = p.v.add(d.mul(fmin(dmg * 0.05, 1.8))) }
+    g.props[i] = p
+    if p.hp <= 0.0 && p.fuse < 0.0 { g.break_prop(i, d, mine) }
+    let _ = at
+}
+
+pub fn Game.break_prop(mut g: Game, i: u64, d: V3, mine: bool) {
+    let p = g.props[i]
+    if p.gone { return }
+    p.gone = true
+    g.props[i] = p
+    let c = v3(p.p.x, p.top * 0.5, p.p.z)
+    match p.mesh {
+        M_PANE => {
+            g.play(S_GLASS_BIG, p.p, 1.0, 1.0)
+            let along = v3(1.0, 0.0, 0.0).yaw(p.yaw)
+            g.shards(v3(p.p.x, 1.1, p.p.z), d, 46, rgb(0.62, 0.86, 1.0), v3(along.x.abs() * 0.95, 1.0, along.z.abs() * 0.95), 4.2)
+            g.fx.stain(Decal { p: p.p.add(d.mul(0.7)), r: 1.3, yaw: p.yaw, kind: 3.0, seed: g.vis.f(), c: v3(0.55, 0.75, 0.9), a: 0.8 })
+            if mine { g.tag(T_GLASS, p.p) }
+        }
+        M_COLUMN => {
+            g.play(S_STONE, p.p, 1.0, 0.9)
+            g.chunks(v3(p.p.x, 1.8, p.p.z), d, 34, p.tint, false, 0.6, 4.5)
+            g.dust(v3(p.p.x, 1.2, p.p.z), 12, 0.7, 0.42)
+            g.punch(0.0, 0.32)
+            let s = g.prop(M_STUMP, p.p.x, p.p.z, p.yaw)
+            g.props[s].tint = p.tint
+        }
+        M_STATUE | M_PLANT => {
+            g.play(S_STONE, p.p, 0.9, 1.2)
+            g.chunks(c, d, 22, p.tint, false, 0.4, 3.6)
+            g.dust(c, 6, 0.5, 0.40)
+        }
+        M_BOTTLE | 47 | 48 | M_BUCKET => {
+            g.play(S_GLASS, p.p, 0.7, 1.1)
+            g.shards(v3(p.p.x, p.y + 0.2, p.p.z), d, 9, rgb(0.35, 0.65, 0.40), v3(0.1, 0.15, 0.1), 2.6)
+        }
+        _ => {
+            g.play(S_WOOD, p.p, 0.95, 1.0)
+            g.chunks(v3(p.p.x, p.top * 0.6, p.p.z), d, 14, if p.mesh == M_TABLE { rgb(0.4, 0.4, 0.42) } else { rgb(0.24, 0.12, 0.07) }, true, 0.4, 3.8)
+            g.chunks(v3(p.p.x, p.top * 0.6, p.p.z), d, 5, p.tint, true, 0.3, 3.0)
+            g.dust(c, 3, 0.4, 0.25)
+        }
+    }
+    // Whatever stood on it comes down too.
+    for k in 0..g.props.len() {
+        let q = g.props[k]
+        if !q.gone && k != i && q.y > 0.3 && !q.hung && q.p.dist2(p.p) < 0.55 && p.top > 0.3 { g.break_prop(k, d, false) }
+    }
+    g.nav_dirty = true
+}
+
+pub fn Game.blackout(mut g: Game, i: u64, mine: bool) {
+    g.props[i].fuse = 1.0e9
+    g.dark = 9.0
+    let p = g.props[i].p
+    g.play(S_POWER, p, 1.0, 1.0)
+    g.sparks(v3(p.x, 1.5, p.z), v3(1.0, 0.3, 0.0), 40, lit(0.5, 0.8, 1.0, 1.0), 6.0)
+    if mine { g.tag(T_BLACKOUT, p) }
+    for k in 1..g.act.len() {
+        if g.act[k].st == St.Free && g.act[k].kind != K_MAITRE { g.act[k].cd = fmax(g.act[k].cd, g.rng.range(1.6, 2.6)); g.act[k].tell = 0.0 }
+    }
+    g.tell_ui(U_LINE, 8.0, 2.6, 0.0)
+}
+
+pub fn Game.blast(mut g: Game, at: V3, r: f32, dmg: f32, mine: bool, tag: u32) {
+    g.play(S_BLAST, at, 1.0, 1.0)
+    g.punch(0.05, 0.62)
+    g.flash(v3(at.x, 1.4, at.z), v3(1.2, 0.75, 1.6), 0.22)
+    g.ring(at, 0.4, 16.0, v3(1.6, 0.8, 2.4), 0.36)
+    g.ring(at, 0.2, 10.0, v3(3.0, 1.6, 1.0), 0.28)
+    g.glow(v3(at.x, 1.2, at.z), 2.6, v3(3.0, 1.5, 3.6), 0.14)
+    g.dust(at, 12, 0.7, 0.30)
+    for k in 0..g.act.len() {
+        let a = g.act[k]
+        if a.st == St.Dead && !a.ragged { continue }
+        let d = a.p.dist2(at)
+        if d > r { continue }
+        let f = 1.0 - d / r * 0.6
+        let away = a.p.sub(at).unit2()
+        if k == 0 { if d < r * 0.5 { g.harm(0, Hurt { dmg: 14.0, stag: 0.0, d: away, knock: 3.0, tag: T_BLAST, mine: false }) } }
+        else { g.harm(k, Hurt { dmg: dmg * f, stag: 80.0 * f, d: away, knock: 6.5 * f, tag, mine }) }
+    }
+    for k in 0..g.props.len() {
+        let p = g.props[k]
+        let d = p.p.dist2(at)
+        if p.gone || p.hung || d > r || d < 0.05 { continue }
+        g.hurt_prop(k, if p.mesh == M_PANE || p.loose { 60.0 } else { 26.0 }, p.p.sub(at).unit2(), p.p, false)
+    }
+}
+
+/// Send loose furniture skating across the floor.
+pub fn Game.kick_prop(mut g: Game, i: u64, v: V3, mine: bool) {
+    let p = g.props[i]
+    if p.gone || !p.loose { return }
+    p.v = v
+    p.kicked = 0.8
+    p.mine = mine
+    p.spin = g.vis.range(-5.0, 5.0)
+    p.td = v.heading()
+    p.tv = 3.0
+    g.props[i] = p
+    g.play(S_WOOD, p.p, 0.6, 1.25)
+    if p.y < 0.2 { for k in 0..g.props.len() { let q = g.props[k]; if !q.gone && !q.hung && q.y > 0.3 && k != i && q.p.dist2(p.p) < 0.5 { g.break_prop(k, v.unit2(), false) } } }
+}
+
+/// Cut whatever hangs above `at`. Returns true if something fell.
+pub fn Game.cut_down(mut g: Game, at: V3) -> bool {
+    for i in 0..g.props.len() {
+        let p = g.props[i]
+        if p.hung && !p.gone && p.fuse < 0.0 && p.p.dist2(at) < 1.0 {
+            g.props[i].fuse = 0.0
+            g.props[i].vy = -1.0
+            g.play(S_CHANDELIER, p.p, 0.9, if p.ball { 1.2 } else { 1.0 })
+            g.sparks(v3(p.p.x, 5.4, p.p.z), v3(0.0, -0.4, 0.0), 22, lit(1.0, 0.7, 0.3, 1.0), 4.0)
+            return true
+        }
+    }
+    false
+}
+
+pub fn Game.step_props(mut g: Game) {
+    let dt = g.dt
+    let moved = false
+    for i in 0..g.props.len() {
+        let p = g.props[i]
+        if p.gone { continue }
+        if p.flash > 0.0 { p.flash = fmax(p.flash - dt * 6.0, 0.0); g.props[i].flash = p.flash }
+        if p.hung {
+            if p.fuse < 0.0 { continue }
+            p.vy -= 17.0 * dt
+            p.y += p.vy * dt
+            if p.y <= 0.25 {
+                p.gone = true
+                g.props[i] = p
+                g.crash(p)
+                continue
+            }
+            g.props[i] = p
+            continue
+        }
+        if p.mesh == M_SPEAKER && p.fuse >= 0.0 {
+            p.fuse -= dt
+            if g.vis.chance(0.5) { g.sparks(v3(p.p.x, g.vis.range(0.5, 1.8), p.p.z), v3(0.0, 0.5, 0.6), 2, lit(0.9, 0.5, 1.0, 1.0), 4.0) }
+            g.props[i] = p
+            if p.fuse <= 0.0 {
+                g.props[i].fuse = 0.0
+                g.blast(p.p.add(dir(p.yaw).mul(0.6)), 5.6, 46.0, p.mine, T_BLAST)
+                g.props[i].fuse = -1.0
+                g.break_prop(i, dir(p.yaw), false)
+            }
+            continue
+        }
+        if p.mesh == M_DOOR {
+            if p.td != 0.0 {
+                p.tilt += (p.td - p.tilt) * ease(6.0, dt)
+                g.props[i] = p
+            }
+            continue
+        }
+        if !p.loose { continue }
+        let sp = p.v.len2()
+        if sp < 0.05 && p.kicked <= 0.0 { continue }
+        p.p = p.p.add(p.v.flat().mul(dt))
+        p.v = p.v.mul(1.0 - ease(3.4, dt))
+        p.yaw += p.spin * dt
+        p.spin = p.spin * (1.0 - ease(2.6, dt))
+        if p.kicked > 0.0 {
+            p.kicked -= dt
+            p.tilt = fmin(p.tilt + p.tv * dt, if p.top > 0.5 { 1.5 } else { 0.4 })
+        }
+        moved = true
+        // Collide with the level (ignoring itself) and with people.
+        let r = if p.hz > 0.0 { p.hz + 0.08 } else { p.r }
+        for s in 0..g.solids.s.len() {
+            let q = g.solids.s[s]
+            if q.prop == (i + 1).to_u32() || q.flags & F_WALK == 0 { continue }
+            let (d, n) = q.near(p.p)
+            if d < r {
+                p.p = p.p.add(n.mul(r - d))
+                let vn = p.v.dot(n)
+                if vn < -3.0 && p.kicked > 0.0 { p.hp = 0.0 }
+                if q.prop > 0 && q.flags & F_GLASS != 0 && vn < -1.5 { g.hurt_prop((q.prop - 1).to_u64(), 10.0, p.v.unit2(), p.p, p.mine) }
+                if vn < 0.0 { p.v = p.v.sub(n.mul(vn * 1.4)) }
+            }
+        }
+        if p.kicked > 0.0 && sp > 3.0 {
+            for k in 1..g.act.len() {
+                let a = g.act[k]
+                if !a.up() || a.p.dist2(p.p) > r + 0.45 { continue }
+                g.props[i] = p
+                g.harm(k, Hurt { dmg: 20.0, stag: 46.0, d: p.v.unit2(), knock: 3.4, tag: T_FURNITURE, mine: p.mine })
+                p = g.props[i]
+                p.hp = 0.0
+                break
+            }
+        }
+        let gone = p.hp <= 0.0
+        g.props[i] = p
+        if gone { g.break_prop(i, p.v.unit2(), false) }
+    }
+    if moved { g.nav_dirty = true }
+}
+
+fn Game.crash(mut g: Game, p: Prop) {
+    g.play(S_GLASS_BIG, p.p, 1.0, 0.8)
+    g.play(S_BLAST, p.p, 0.5, 1.4)
+    g.punch(0.07, 0.75)
+    let at = v3(p.p.x, 0.5, p.p.z)
+    g.shards(at, v3(0.0, 0.6, 0.0), 120, if p.ball { rgb(0.9, 0.92, 1.0) } else { rgb(1.0, 0.82, 0.55) }, v3(1.0, 0.4, 1.0), 6.5)
+    g.sparks(at, v3(0.0, 1.0, 0.0), 60, lit(1.0, 0.75, 0.4, 1.0), 6.5)
+    g.dust(at, 10, 0.6, 0.35)
+    g.ring(at, 0.3, 11.0, v3(2.6, 1.5, 0.7), 0.30)
+    g.flash(v3(at.x, 1.2, at.z), v3(1.4, 0.9, 0.5), 0.2)
+    g.fx.stain(Decal { p: p.p, r: 2.2, yaw: 0.0, kind: 3.0, seed: g.vis.f(), c: v3(0.9, 0.8, 0.6), a: 1.0 })
+    let n: u32 = 0
+    for k in 0..g.act.len() {
+        let a = g.act[k]
+        if !a.alive() { continue }
+        let d = a.p.dist2(p.p)
+        if d > 2.1 { continue }
+        let away = a.p.sub(p.p).unit2()
+        if k == 0 { g.harm(0, Hurt { dmg: 20.0, stag: 0.0, d: away, knock: 3.0, tag: T_CHANDELIER, mine: false }) }
+        else { n += 1; g.harm(k, Hurt { dmg: 130.0, stag: 200.0, d: away, knock: 5.0, tag: T_CHANDELIER, mine: true }) }
+    }
+    for k in 0..g.props.len() { let q = g.props[k]; if !q.gone && !q.hung && q.loose && q.p.dist2(p.p) < 1.9 { g.hurt_prop(k, 90.0, q.p.sub(p.p).unit2(), q.p, false) } }
+    if n > 0 { g.slowmo(0.25, 0.7) }
+}
+
+pub fn Game.open_gate(mut g: Game, tag: u32) {
+    for i in 0..g.props.len() {
+        if g.props[i].mesh == M_DOOR && g.props[i].tag == tag && g.props[i].flags != 0 {
+            g.props[i].flags = 0
+            // Leaves are hung mirror-image, so they swing opposite ways.
+            g.props[i].td = if g.props[i].ball { 1.75 } else { -1.75 }
+            g.play(S_WOOD, g.props[i].p, 0.5, 0.7)
+        }
+    }
+    g.nav_dirty = true
+}
+pub fn Game.shut_gate(mut g: Game, tag: u32) {
+    for i in 0..g.props.len() {
+        if g.props[i].mesh == M_DOOR && g.props[i].tag == tag {
+            g.props[i].flags = F_WALK | F_SHOT
+            g.props[i].td = 0.0
+            g.props[i].tilt = 0.0
+            g.play(S_WOOD, g.props[i].p, 0.7, 0.6)
+        }
+    }
+    g.nav_dirty = true
+}

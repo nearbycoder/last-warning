@@ -1,0 +1,259 @@
+/// DSP kit: band-limited oscillators, a state-variable filter, struck resonances, and circular effects so every
+/// loop is seamless. Anything that costs an `exp` or a `tan` is worked out once per note or every sixteen samples.
+namespace synth
+
+pub const SR: f32 = 44100.0
+pub const TAU: f32 = 6.2831853
+
+@derive(Copy)
+pub struct Noise { pub s: u32 = 0x9e3779b9 }
+/// Neighbouring seeds share nothing.
+@overflow(wrap)
+pub fn noise(seed: u32) -> Noise {
+    let x = (seed + 1) * 0x9e3779b1
+    let y = (x ^ (x >> 15)) * 0x85ebca6b
+    let z = y ^ (y >> 13)
+    Noise { s: if z == 0 { 1 } else { z } }
+}
+@overflow(wrap)
+pub fn Noise.next(mut n: Noise) -> f32 {
+    n.s ^= n.s << 13
+    n.s ^= n.s >> 17
+    n.s ^= n.s << 5
+    (n.s >> 8).to_f32() / 8388608.0 - 1.0
+}
+pub fn Noise.range(mut n: Noise, a: f32, b: f32) -> f32 { a + (b - a) * (n.next() * 0.5 + 0.5) }
+
+/// Trapezoidal state-variable filter. `lo`, `bp` and `hi` are all there after `run`; `bp` peaks at unity.
+@derive(Copy)
+pub struct Svf { pub a: f32 = 0.0, pub b: f32 = 0.0, pub lo: f32 = 0.0, pub bp: f32 = 0.0, pub hi: f32 = 0.0, pub g: f32 = 0.0, pub k: f32 = 1.0, pub a1: f32 = 1.0 }
+pub fn svf(hz: f32, q: f32) -> Svf { let f = Svf {}; f.tune(hz, q); f }
+pub fn Svf.tune(mut f: Svf, hz: f32, q: f32) {
+    let c = if hz > 18000.0 { 18000.0 } else if hz < 16.0 { 16.0 } else { hz }
+    f.g = (std.f32.PI * c / SR).tan()
+    f.k = 1.0 / q
+    f.a1 = 1.0 / (1.0 + f.g * (f.g + f.k))
+}
+@inline
+pub fn Svf.run(mut f: Svf, x: f32) -> f32 {
+    let v1 = f.a1 * (f.a + f.g * (x - f.b))
+    let v2 = f.b + f.g * v1
+    f.a = 2.0 * v1 - f.a
+    f.b = 2.0 * v2 - f.b
+    f.lo = v2
+    f.bp = f.k * v1
+    f.hi = x - f.bp - v2
+    v2
+}
+/// An exponential fall, one multiply a sample.
+@derive(Copy)
+pub struct Fade { pub v: f32 = 1.0, pub k: f32 = 0.0 }
+pub fn fade(tau: f32) -> Fade { Fade { v: 1.0, k: (-1.0 / (tau * SR)).exp() } }
+@inline
+pub fn Fade.next(mut f: Fade) -> f32 { let v = f.v; f.v = v * f.k; v }
+
+/// Sine of a phase in turns (0..1): a polynomial, true to about 0.000004.
+@inline
+pub fn turn(p: f32) -> f32 {
+    let x = p - 0.5
+    let y = if x > 0.25 { 0.5 - x } else if x < -0.25 { -0.5 - x } else { x }
+    let z = y * TAU
+    let q = z * z
+    0.0 - z * (1.0 - q * (0.16666667 - q * (0.0083333310 - q * (0.00019840874 - q * 0.0000027525562))))
+}
+/// Oscillators that stay below half the sample rate: steps are rounded off with a polynomial.
+@derive(Copy)
+pub struct Osc { pub p: f32 = 0.0 }
+@inline
+fn blep(t: f32, d: f32) -> f32 {
+    if t < d { let x = t / d; x + x - x * x - 1.0 } else if t > 1.0 - d { let x = (t - 1.0) / d; x * x + x + x + 1.0 } else { 0.0 }
+}
+@inline
+pub fn Osc.saw(mut o: Osc, d: f32) -> f32 {
+    o.p += d
+    if o.p >= 1.0 { o.p -= 1.0 }
+    2.0 * o.p - 1.0 - blep(o.p, d)
+}
+@inline
+pub fn Osc.pulse(mut o: Osc, d: f32, w: f32) -> f32 {
+    o.p += d
+    if o.p >= 1.0 { o.p -= 1.0 }
+    let q = o.p + 1.0 - w
+    let r = if q >= 1.0 { q - 1.0 } else { q }
+    (2.0 * o.p - blep(o.p, d)) - (2.0 * r - blep(r, d))
+}
+@inline
+pub fn Osc.sin(mut o: Osc, d: f32) -> f32 {
+    o.p += d
+    if o.p >= 1.0 { o.p -= 1.0 }
+    turn(o.p)
+}
+pub fn fall(t: f32, tau: f32) -> f32 { (0.0 - t / tau).exp() }
+/// Gentle saturation, close to tanh.
+@inline
+pub fn soft(x: f32) -> f32 { let c = if x > 3.0 { 3.0 } else if x < -3.0 { -3.0 } else { x }; c * (27.0 + c * c) / (27.0 + 9.0 * c * c) }
+pub fn midi(n: f32) -> f32 { 440.0 * std.f32.pow(2.0, (n - 69.0) / 12.0) }
+/// Phase step per sample for a note number.
+pub fn note(n: f32) -> f32 { midi(n) / SR }
+pub fn blend(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn fewer(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+pub fn frames(secs: f32) -> u64 { (secs * SR).to_u64() }
+
+/// A struck resonance added into `o` from frame `s`. Three multiplies a sample, so metal and glass can have dozens.
+pub fn ping(mut o: [f32], s: u64, hz: f32, tau: f32, g: f32) {
+    if hz > 17500.0 || s >= o.len() { return }
+    let n = fewer(o.len() - s, frames(tau * 7.0) + 8)
+    let r = (-1.0 / (tau * SR)).exp()
+    let w = TAU * hz / SR
+    let c = 2.0 * r * w.cos()
+    let d = r * r
+    let was: f32 = 0.0
+    let y = g * r * w.sin()
+    for i in 1..n {
+        o[s + i] += y
+        let z = c * y - d * was
+        was = y
+        y = z
+    }
+}
+
+/// Stereo loop. Notes that ring past the end wrap to the start.
+pub struct Loop { pub l: Vec<f32>, pub r: Vec<f32>, pub n: u64 }
+pub fn Loop.new(n: u64) -> Loop { Loop { l: Vec.filled(n, 0.0), r: Vec.filled(n, 0.0), n } }
+/// Lay a finished sound into the loop. Pan is -1..1 and keeps loudness even across the middle.
+pub fn Loop.stamp(mut b: Loop, at: u64, x: [f32], g: f32, pan: f32) {
+    let gl = g * (1.0 - (if pan > 0.0 { pan } else { pan * 0.35 }))
+    let gr = g * (1.0 + (if pan < 0.0 { pan } else { pan * 0.35 }))
+    let k = at % b.n
+    for i in 0..x.len() {
+        b.l[k] += x[i] * gl
+        b.r[k] += x[i] * gr
+        k += 1
+        if k == b.n { k = 0 }
+    }
+}
+/// How long an effect runs before the loop proper, so its tail is already there at bar one.
+const WARM: u64 = 168000
+/// Ping-pong delay, `d` frames a side.
+pub fn Loop.echo(mut b: Loop, d: u64, fb: f32, wet: f32, tone: f32) {
+    let dl: Vec<f32> = Vec.filled(d, 0.0)
+    let dr: Vec<f32> = Vec.filled(d, 0.0)
+    let fl = svf(tone, 0.6)
+    let fr = svf(tone, 0.6)
+    let hl = svf(190.0, 0.6)
+    let hr = svf(190.0, 0.6)
+    let k: u64 = 0
+    let ol: Vec<f32> = Vec.filled(b.n, 0.0)
+    let or2: Vec<f32> = Vec.filled(b.n, 0.0)
+    for j in 0..b.n + WARM {
+        let i = if j < WARM { b.n - WARM + j } else { j - WARM }
+        let xl = dl[k]
+        let xr = dr[k]
+        let _ = hl.run(b.l[i] * 0.8 + b.r[i] * 0.2 + xr * fb)
+        let _ = hr.run(b.r[i] * 0.3 + xl * fb)
+        dl[k] = fl.run(hl.hi)
+        dr[k] = fr.run(hr.hi)
+        k += 1
+        if k == d { k = 0 }
+        if j >= WARM { ol[i] = xl; or2[i] = xr }
+    }
+    for i in 0..b.n { b.l[i] += ol[i] * wet; b.r[i] += or2[i] * wet }
+}
+const COMB: [u64; 12] = [787, 839, 887, 947, 1009, 1069, 811, 859, 919, 971, 1031, 1097]
+const PASS: [u64; 6] = [277, 173, 71, 293, 181, 79]
+/// A room for the music: damped combs into all-passes, run at half rate because a warm tail has no top end to lose.
+pub fn Loop.hall(mut b: Loop, secs: f32, damp: f32, wet: f32) {
+    let m = b.n / 2
+    let q: Vec<f32> = Vec.filled(12400, 0.0)
+    let pos: [u64; 18] = [0; 18]
+    let base: [u64; 18] = [0; 18]
+    let fb: [f32; 12] = [0.0; 12]
+    let lp: [f32; 12] = [0.0; 12]
+    let sum: u64 = 0
+    for c in 0..12 { base[c] = sum; sum += COMB[c]; fb[c] = std.f32.pow(0.001, COMB[c].to_f32() / (secs * SR * 0.5)) }
+    for c in 0..6 { base[12 + c] = sum; sum += PASS[c] }
+    let warm = WARM / 2
+    let hp = svf(170.0, 0.6)
+    let tail_l: Vec<f32> = Vec.filled(m, 0.0)
+    let tail_r: Vec<f32> = Vec.filled(m, 0.0)
+    for j in 0..m + warm {
+        let i = if j < warm { m - warm + j } else { j - warm }
+        let _ = hp.run((b.l[i * 2] + b.r[i * 2] + b.l[i * 2 + 1] + b.r[i * 2 + 1]) * 0.25)
+        let x = hp.hi
+        let y: [f32; 2] = [0.0; 2]
+        for c in 0..12 {
+            let k = base[c] + pos[c]
+            let v = q[k]
+            lp[c] += (v - lp[c]) * damp
+            q[k] = x + lp[c] * fb[c]
+            pos[c] = if pos[c] + 1 == COMB[c] { 0 } else { pos[c] + 1 }
+            if c % 2 == 0 { y[c / 6] += v } else { y[c / 6] -= v }
+        }
+        for c in 0..6 {
+            let k = base[12 + c] + pos[12 + c]
+            let v = q[k]
+            let w = y[c / 3] + v * 0.5
+            q[k] = w
+            y[c / 3] = v - w * 0.5
+            pos[12 + c] = if pos[12 + c] + 1 == PASS[c] { 0 } else { pos[12 + c] + 1 }
+        }
+        if j >= warm { tail_l[i] = y[0]; tail_r[i] = y[1] }
+    }
+    for i in 0..m {
+        let k = if i + 1 == m { 0 } else { i + 1 }
+        b.l[i * 2] += tail_l[i] * wet
+        b.r[i * 2] += tail_r[i] * wet
+        b.l[i * 2 + 1] += (tail_l[i] + tail_l[k]) * 0.5 * wet
+        b.r[i * 2 + 1] += (tail_r[i] + tail_r[k]) * 0.5 * wet
+    }
+}
+/// Final level for a stem, a little saturation to hold it together, and nothing below hearing.
+pub fn Loop.finish(mut b: Loop, g: f32, drive: f32) {
+    let hl = svf(24.0, 0.7)
+    let hr = svf(24.0, 0.7)
+    // Whatever differs between the sides stops at 160 Hz, so the bottom is the same in both ears.
+    let sd = svf(160.0, 0.7)
+    let k = g / drive
+    let warm: u64 = 22050
+    for j in 0..b.n + warm {
+        let i = if j < warm { b.n - warm + j } else { j - warm }
+        let _ = hl.run(b.l[i])
+        let _ = hr.run(b.r[i])
+        let _ = sd.run((hl.hi - hr.hi) * 0.5)
+        let m = (hl.hi + hr.hi) * 0.5
+        if j >= warm { b.l[i] = m + sd.hi; b.r[i] = m - sd.hi }
+    }
+    for i in 0..b.n { b.l[i] = soft(b.l[i] * drive) * k; b.r[i] = soft(b.r[i] * drive) * k }
+}
+
+/// Energy of `x` at one frequency.
+fn tone_at(x: [f32], hz: f32) -> f32 {
+    let w = 2.0 * (TAU * hz / SR).cos()
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    for i in 0..x.len() {
+        // A Hann window keeps strong harmonics from leaking into the bins between them.
+        let v = x[i] * (0.5 - 0.5 * turn((i.to_f32() / x.len().to_f32() + 0.25) % 1.0)) + w * a - b
+        b = a
+        a = v
+    }
+    (a * a + b * b - w * a * b).sqrt() / x.len().to_f32()
+}
+test "oscillators do not alias" {
+    // G6 is the highest note any saw or pulse in the score plays. Harmonics past 22050 Hz fold back between the real
+    // ones: the 24th to 6474 Hz, the 27th to 1771 Hz. Both must be far too quiet to hear.
+    let hz: f32 = 1567.98
+    let o = Osc {}
+    let p = Osc {}
+    let x: Vec<f32> = Vec.filled(32768, 0.0)
+    let y: Vec<f32> = Vec.filled(32768, 0.0)
+    for i in 0..x.len() { x[i] = o.saw(hz / SR); y[i] = p.pulse(hz / SR, 0.3) }
+    for k in [24.0_f32, 27.0] {
+        assert tone_at(x, 44100.0 - k * hz) < tone_at(x, hz) * 0.004
+        assert tone_at(y, 44100.0 - k * hz) < tone_at(y, hz) * 0.004
+    }
+}
+test "the quick sine is a sine" {
+    for i in 0..1000 { let p = i.to_f32() / 1000.0; assert (turn(p) - (p * TAU).sin()).abs() < 0.0001 }
+}

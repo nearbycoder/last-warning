@@ -1,0 +1,239 @@
+/// GLB 2.0 library writer. Bloodshot's own exporter writes static scenes; the game needs named meshes,
+/// skins, and one extra packed attribute, so this writer adds them:
+///   NORMAL    signed bytes, WEIGHTS_0 unsigned bytes, indices 16-bit when they fit (KHR_mesh_quantization)
+///   COLOR_0  linear RGB + emissive mask (u16 normalized)
+///   _MATERIAL roughness, metallic, tint mask, material kind (u8 normalized; kind is a small integer)
+namespace lw_assets
+
+@derive(Copy)
+pub struct Paint {
+    pub r: f32, pub g: f32, pub b: f32
+    pub rough: f32 = 0.6
+    pub metal: f32 = 0.0
+    pub tint: f32 = 0.0
+    pub emit: f32 = 0.0
+    /// What it is made of; shaders/material.wgsl gives each kind its grain, bumps and scatter.
+    pub kind: u8 = 0
+}
+pub const K_PLAIN: u8 = 0
+pub const K_CLOTH: u8 = 1
+pub const K_VELVET: u8 = 2
+pub const K_SKIN: u8 = 3
+pub const K_STONE: u8 = 4
+pub const K_WOOD: u8 = 5
+pub const K_LEATHER: u8 = 6
+pub const K_HAIR: u8 = 7
+pub const K_PANEL: u8 = 8
+pub const K_LEAF: u8 = 9
+pub const K_GLASS: u8 = 10
+pub const K_WAX: u8 = 11
+pub const K_SILK: u8 = 12
+pub const K_MIRROR: u8 = 13
+pub fn of(kind: u8, p: Paint) -> Paint { Paint { kind, ..p } }
+
+/// sRGB 0..255 colour with roughness.
+pub fn ink(r: u32, g: u32, b: u32, rough: f32) -> Paint {
+    Paint { r: lin(r), g: lin(g), b: lin(b), rough }
+}
+pub fn alloy(r: u32, g: u32, b: u32, rough: f32) -> Paint { Paint { metal: 1.0, ..ink(r, g, b, rough) } }
+/// Emissive: colour is multiplied by the instance tint and glow at run time.
+pub fn glow(r: u32, g: u32, b: u32) -> Paint { Paint { emit: 1.0, tint: 1.0, ..ink(r, g, b, 0.4) } }
+pub fn tinted(p: Paint) -> Paint { Paint { tint: 1.0, ..p } }
+
+fn lin(c: u32) -> f32 {
+    let x: f32 = c.to_f32() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+@derive(Copy)
+pub struct Skin { pub j: [u8; 4], pub w: [f32; 4] }
+
+pub struct Model {
+    pub name: str
+    pub skinned: bool = false
+    pub pos: Vec<bloodshot.V3> = []
+    pub nor: Vec<bloodshot.V3> = []
+    pub paint: Vec<Paint> = []
+    pub skin: Vec<Skin> = []
+    pub idx: Vec<u32> = []
+}
+
+pub fn Model.new(name: str) -> Model { Model { name: name.clone() } }
+
+pub fn Model.tris(m: Model) -> u64 { m.idx.len() / 3 }
+
+pub fn Model.add(mut m: Model, mesh: bloodshot.Mesh3D, p: Paint) {
+    m.add_with(mesh) { _, _ => p }
+}
+
+/// Append `mesh`, painting each vertex from its position and normal.
+pub fn Model.add_with(mut m: Model, mesh: bloodshot.Mesh3D, paint: (bloodshot.V3, bloodshot.V3) -> Paint) {
+    let base = m.pos.len().to_u32()
+    for i in 0..mesh.positions.len() {
+        m.pos.push(mesh.positions[i])
+        m.nor.push(mesh.normals[i])
+        m.paint.push(paint(mesh.positions[i], mesh.normals[i]))
+    }
+    for k in mesh.indices { m.idx.push(base + k) }
+}
+
+/// A simplified copy: `mid` for the game camera, `lod` for shadows and reflections. Each surviving vertex takes the paint of the nearest
+/// original, so colours and glow stay put.
+pub fn Model.far(m: Model, tier: str, share: f32) -> Model {
+    let g = bloodshot.Mesh3D {}
+    for i in 0..m.pos.len() { g.vertex(m.pos[i], m.nor[i], 0.0, 0.0) }
+    for i in m.idx { g.indices.push(i) }
+    let r = g.decimated(bloodshot.DecimateSpec { target_tris: (m.tris().to_f32() * share).to_u32(), crease_deg: 30.0, border_weight: 4.0 })
+    let out = Model { name: "${m.name}_$tier" }
+    for i in 0..r.positions.len() {
+        let p = r.positions[i]
+        let best: u64 = 0
+        let near: f32 = 1.0e9
+        for k in 0..m.pos.len() {
+            let q = m.pos[k].sub(p)
+            // Prefer the copy that faces the same way where parts touch.
+            let d = q.dot(q) + 0.00002 * (1.0 - m.nor[k].dot(r.normals[i]))
+            if d < near { near = d; best = k }
+        }
+        out.pos.push(p)
+        out.nor.push(r.normals[i])
+        out.paint.push(m.paint[best])
+    }
+    for i in r.indices { out.idx.push(i) }
+    out
+}
+
+pub fn Model.add_at(mut m: Model, mesh: bloodshot.Mesh3D, xf: bloodshot.Transform3D, p: Paint) {
+    let t = bloodshot.Mesh3D {}
+    t.push_mesh(mesh, xf)
+    m.add(t, p)
+}
+
+priv fn pad4(mut b: std.bytes.Bytes, fill: u8) { while b.len() % 4 != 0 { b.push_byte(fill) } }
+priv fn f32le(mut b: std.bytes.Bytes, x: f32) { b.push_u32_le(x.to_bits()) }
+priv fn unorm16(x: f32) -> u16 { (std.f32.clamp(x, 0.0, 1.0) * 65535.0 + 0.5).to_u16() }
+priv fn unorm8(x: f32) -> u8 { (std.f32.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// Two's complement signed byte.
+priv fn snorm8(x: f32) -> u8 { let q = (std.f32.clamp(x, -1.0, 1.0) * 127.0).round().to_i32(); if q < 0 { (q + 256).to_u8() } else { q.to_u8() } }
+
+struct Json { views: Vec<str>, acc: Vec<str> }
+
+priv fn Json.view(mut j: Json, from: u64, to: u64, target: u32) -> u64 {
+    let n = to - from
+    let t = if target > 0 { ",\"target\":$target" } else { "" }
+    j.views.push("{\"buffer\":0,\"byteOffset\":$from,\"byteLength\":$n$t}")
+    j.views.len() - 1
+}
+priv fn Json.strided(mut j: Json, from: u64, to: u64, step: u32) -> u64 {
+    let n = to - from
+    j.views.push("{\"buffer\":0,\"byteOffset\":$from,\"byteLength\":$n,\"byteStride\":$step,\"target\":34962}")
+    j.views.len() - 1
+}
+priv fn Json.accessor(mut j: Json, view_id: u64, comp: u32, count: u64, ty: str, extra: str) -> u64 {
+    j.acc.push("{\"bufferView\":$view_id,\"componentType\":$comp,\"count\":$count,\"type\":\"$ty\"$extra}")
+    j.acc.len() - 1
+}
+
+pub fn write_glb(models: [Model]) -> Vec<u8> {
+    let bin = std.bytes.Bytes.new()
+    let j = Json { views: [], acc: [] }
+    let meshes: Vec<str> = []
+    let nodes: Vec<str> = []
+    let any_skin = false
+    let bones = skel.BONES
+    // Joint nodes come first: node index == bone index.
+    for b in 0..bones {
+        let par = skel.PARENT[b]
+        let x = skel.BIND[b * 3]
+        let y = skel.BIND[b * 3 + 1]
+        let z = skel.BIND[b * 3 + 2]
+        if par >= 0 {
+            let q = par.to_u64()
+            x -= skel.BIND[q * 3]
+            y -= skel.BIND[q * 3 + 1]
+            z -= skel.BIND[q * 3 + 2]
+        }
+        let kids: Vec<str> = []
+        for c in 0..bones { if skel.PARENT[c] == b.to_i32() { kids.push("$c") } }
+        let ch = if kids.len() > 0 { ",\"children\":[${std.text.join(kids, ",")}]" } else { "" }
+        nodes.push("{\"name\":\"${skel.NAMES[b]}\",\"translation\":[$x,$y,$z]$ch}")
+    }
+    for m in models {
+        let n = m.pos.len()
+        let lo = m.pos[0]
+        let hi = m.pos[0]
+        let a0 = bin.len()
+        for p in m.pos { f32le(mut bin, p.x); f32le(mut bin, p.y); f32le(mut bin, p.z); lo = lo.min(p); hi = hi.max(p) }
+        let va = j.view(a0, bin.len(), 34962)
+        let apos = j.accessor(va, 5126, n, "VEC3", ",\"min\":[${lo.x},${lo.y},${lo.z}],\"max\":[${hi.x},${hi.y},${hi.z}]")
+        let a1 = bin.len()
+        for q in m.nor { let p = if q.length() < 0.5 { v(0.0, 1.0, 0.0) } else { q.unit() }; bin.push_byte(snorm8(p.x)); bin.push_byte(snorm8(p.y)); bin.push_byte(snorm8(p.z)); bin.push_byte(0) }
+        let anor = j.accessor(j.strided(a1, bin.len(), 4), 5120, n, "VEC3", ",\"normalized\":true")
+        let a2 = bin.len()
+        for c in m.paint {
+            bin.push_u16_le(unorm16(c.r)); bin.push_u16_le(unorm16(c.g)); bin.push_u16_le(unorm16(c.b)); bin.push_u16_le(unorm16(c.emit))
+        }
+        let acol = j.accessor(j.view(a2, bin.len(), 34962), 5123, n, "VEC4", ",\"normalized\":true")
+        let a3 = bin.len()
+        for c in m.paint { bin.push_byte(unorm8(c.rough)); bin.push_byte(unorm8(c.metal)); bin.push_byte(unorm8(c.tint)); bin.push_byte(c.kind) }
+        let amat = j.accessor(j.view(a3, bin.len(), 34962), 5121, n, "VEC4", ",\"normalized\":true")
+        let extra = ""
+        if m.skinned {
+            any_skin = true
+            let a4 = bin.len()
+            for s in m.skin { for k in 0..4 { bin.push_byte(s.j[k]) } }
+            let aj = j.accessor(j.view(a4, bin.len(), 34962), 5121, n, "VEC4", "")
+            let a5 = bin.len()
+            for s in m.skin {
+                // Largest remainder goes to the first bone so every vertex adds up to exactly one.
+                let q: [u8; 4] = [0, 0, 0, 0]
+                let left: u32 = 255
+                for k in 1..4 { q[k] = unorm8(s.w[k]); if q[k].to_u32() > left { q[k] = left.to_u8() }; left -= q[k].to_u32() }
+                q[0] = left.to_u8()
+                for k in 0..4 { bin.push_byte(q[k]) }
+            }
+            let aw = j.accessor(j.view(a5, bin.len(), 34962), 5121, n, "VEC4", ",\"normalized\":true")
+            extra = ",\"JOINTS_0\":$aj,\"WEIGHTS_0\":$aw"
+        }
+        let a6 = bin.len()
+        let short = n < 65536
+        for i in m.idx { if short { bin.push_u16_le(i.to_u16()) } else { bin.push_u32_le(i) } }
+        let a7 = bin.len()
+        pad4(mut bin, 0)
+        let aidx = j.accessor(j.view(a6, a7, 34963), if short { 5123 } else { 5125 }, m.idx.len(), "SCALAR", "")
+        let mi = meshes.len()
+        meshes.push("{\"name\":\"${m.name}\",\"primitives\":[{\"attributes\":{\"POSITION\":$apos,\"NORMAL\":$anor,\"COLOR_0\":$acol,\"_MATERIAL\":$amat$extra},\"indices\":$aidx,\"material\":0}]}")
+        let sk = if m.skinned { ",\"skin\":0" } else { "" }
+        nodes.push("{\"name\":\"${m.name}\",\"mesh\":$mi$sk}")
+    }
+    let skins = ""
+    if any_skin {
+        let a = bin.len()
+        for b in 0..bones {
+            let col: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0 - skel.BIND[b * 3], 0.0 - skel.BIND[b * 3 + 1], 0.0 - skel.BIND[b * 3 + 2], 1.0]
+            for k in 0..16 { f32le(mut bin, col[k]) }
+        }
+        let ibm = j.accessor(j.view(a, bin.len(), 0), 5126, bones, "MAT4", "")
+        let js: Vec<str> = []
+        for b in 0..bones { js.push("$b") }
+        skins = ",\"skins\":[{\"inverseBindMatrices\":$ibm,\"skeleton\":0,\"joints\":[${std.text.join(js, ",")}]}]"
+    }
+    let roots: Vec<str> = ["0"]
+    for i in 0..models.len() { roots.push("${bones + i}") }
+    let json = std.bytes.Bytes.new()
+    json.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Last Warning / Bloodshot\"},\"extensionsUsed\":[\"KHR_mesh_quantization\"],\"extensionsRequired\":[\"KHR_mesh_quantization\"],\"scene\":0,\"scenes\":[{\"nodes\":[${std.text.join(roots, ",")}]}],\"nodes\":[${std.text.join(nodes, ",")}],\"meshes\":[${std.text.join(meshes, ",")}],\"materials\":[{\"name\":\"vertex\",\"pbrMetallicRoughness\":{}}]$skins,\"accessors\":[${std.text.join(j.acc, ",")}],\"bufferViews\":[${std.text.join(j.views, ",")}],\"buffers\":[{\"byteLength\":${bin.len()}}]}")
+    pad4(mut json, 32)
+    pad4(mut bin, 0)
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0x46546C67)
+    out.push_u32_le(2)
+    out.push_u32_le((12 + 8 + json.len() + 8 + bin.len()).to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_u32_le(0x4E4F534A)
+    out.push_bytes(json.view_of())
+    out.push_u32_le(bin.len().to_u32())
+    out.push_u32_le(0x004E4942)
+    out.push_bytes(bin.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}

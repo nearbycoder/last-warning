@@ -1,0 +1,295 @@
+/// Visual vocabulary: sparks, smoke, flashes and debris bursts. Uses its own random stream so effects can
+/// change without disturbing gameplay.
+namespace lw
+
+pub fn Game.sparks(mut g: Game, p: V3, n: V3, count: u32, c: Tint, speed: f32) {
+    for _ in 0..count {
+        let v = n.mul(g.vis.range(0.3, 1.25) * speed).add(g.vis.ball().mul(speed * 0.42)).add(v3(0.0, speed * 0.12, 0.0))
+        let life = g.vis.range(0.10, 0.46)
+        g.fx.emit(Particle { p, v, life, max: life, size: g.vis.range(0.010, 0.024), drag: 2.6, fall: 10.0, c: v3(c.r * 6.0, c.g * 6.0, c.b * 6.0), kind: S_SPARK, bounce: true })
+    }
+}
+/// Any puff that is not plain grey: coloured dust, stuffing, spray.
+pub fn Game.puff(mut g: Game, kind: f32, p: V3, v: V3, size: f32, grow: f32, c: V3, a: f32, life: f32, fall: f32) {
+    g.fx.emit(Particle { p, v, life, max: life, size, grow, drag: 3.4, fall, c, a, kind })
+}
+pub fn Game.smoke(mut g: Game, p: V3, v: V3, size: f32, c: f32, a: f32, life: f32) {
+    let q = p.add(g.vis.ball().mul(size * 0.3))
+    let w = v.add(g.vis.ball().mul(0.35))
+    g.fx.emit(Particle { p: q, v: w, life, max: life, size, grow: size * 2.0, drag: 2.2, fall: -0.35, c: v3(c, c, c), a, kind: S_SMOKE })
+}
+pub fn Game.glow(mut g: Game, p: V3, size: f32, c: V3, life: f32) {
+    g.fx.emit(Particle { p, life, max: life, size, c, kind: S_GLOW })
+}
+pub fn Game.ring(mut g: Game, p: V3, size: f32, grow: f32, c: V3, life: f32) {
+    g.fx.emit(Particle { p: v3(p.x, 0.04, p.z), life, max: life, size, grow, c, kind: S_RING })
+}
+/// A burst of real light. A few can overlap; the oldest gives way.
+pub fn Game.flash(mut g: Game, p: V3, c: V3, t: f32) { g.flare(p, c.mul(9.0), 5.0, t) }
+pub fn Game.flare(mut g: Game, p: V3, c: V3, r: f32, t: f32) {
+    let f = Flare { p, c, r, t, max: t }
+    if g.flares.len() < 5 { g.flares.push(f); return }
+    let k: u64 = 0
+    for i in 1..g.flares.len() { if g.flares[i].t < g.flares[k].t { k = i } }
+    g.flares[k] = f
+}
+pub fn Game.step_flares(mut g: Game, dt: f32) {
+    for k in 0..g.ghosts.len() { g.ghosts[k].t -= dt }
+    if g.ghosts.len() > 0 && g.ghosts[g.ghosts.len() - 1].t <= 0.0 { g.ghosts.clear() }
+    let i: u64 = 0
+    while i < g.flares.len() {
+        g.flares[i].t -= dt
+        if g.flares[i].t > 0.0 { i += 1; continue }
+        let n = g.flares.len() - 1
+        g.flares[i] = g.flares[n]
+        g.flares.truncate(n)
+    }
+}
+
+// ── guns ────────────────────────────────────────────────────────────────────────────────────────────
+/// How each gun goes off: flame shape, length and half-width in metres, light reach and strength, puffs, sparks.
+@derive(Copy)
+struct Blast { shape: f32, len: f32, wide: f32, reach: f32, lux: f32, puffs: u32, sparks: u32 }
+fn blast_of(id: u32) -> Blast {
+    match id {
+        A_MAGISTRATE => Blast { shape: F_HAND_CANNON, len: 0.86, wide: 0.50, reach: 4.6, lux: 13.0, puffs: 6, sparks: 7 }
+        A_HORNET => Blast { shape: F_PRONGS, len: 0.42, wide: 0.24, reach: 3.0, lux: 5.0, puffs: 2, sparks: 1 }
+        A_VERDICT => Blast { shape: F_CONE, len: 1.05, wide: 0.66, reach: 4.8, lux: 6.0, puffs: 9, sparks: 16 }
+        A_LANCER => Blast { shape: F_CROSS, len: 0.66, wide: 0.34, reach: 3.4, lux: 6.5, puffs: 2, sparks: 2 }
+        A_HALO => Blast { shape: F_HOOPS, len: 0.72, wide: 0.46, reach: 5.0, lux: 11.0, puffs: 3, sparks: 6 }
+        _ => Blast { shape: F_PISTOL, len: 0.46, wide: 0.24, reach: 3.2, lux: 6.0, puffs: 4, sparks: 2 }
+    }
+}
+/// Everything a muzzle does except make the shot. `k` scales it: 1 for Vale, less for the room.
+pub fn Game.muzzle_fx(mut g: Game, at: V3, d: V3, id: u32, k: f32) {
+    let arm = arm_of(id)
+    let b = blast_of(id)
+    let c = v3(arm.tint.r, arm.tint.g, arm.tint.b)
+    let life: f32 = if b.shape == F_HOOPS { 0.13 } else if b.shape == F_CONE { 0.075 } else { 0.055 }
+    let len = b.len * k * g.vis.range(0.86, 1.14)
+    g.fx.emit(Particle { p: at, v: d.mul(len), life, max: life, size: b.wide * k, c: c.mul(if b.shape == F_HOOPS { 3.0 } else { 3.4 }), a: b.shape, kind: S_FLASH })
+    g.glow(at.add(d.mul(0.05)), 0.14 + b.wide * 0.30, c.mul(0.9), 0.06)
+    g.flare(at.add(d.mul(0.75)).add(v3(0.0, -0.15, 0.0)), c.mul(b.lux * k), b.reach, 0.065)
+    // Burnt powder: a hot puff blown forward, then thin wisps that hang where the shot was fired.
+    for i in 0..b.puffs {
+        let u = i.to_f32() / b.puffs.to_f32()
+        let v = d.mul(g.vis.range(0.8, 3.4) * (0.6 + u)).add(g.vis.ball().mul(0.34)).add(v3(0.0, 0.25, 0.0))
+        let max = g.vis.range(0.7, 1.2) + u * 0.5
+        g.fx.emit(Particle { p: at.add(d.mul(0.06 + u * b.len * 0.35)), v, life: max, max, size: (0.085 + b.wide * 0.16) * g.vis.range(0.7, 1.5), grow: 0.46 + b.wide * 0.44, drag: 4.2, fall: -0.30, c: v3(0.46, 0.45, 0.46), a: 0.30 + 0.07 * arm.kick, heat: 1.5, kind: S_SMOKE })
+    }
+    g.sparks(at, d, b.sparks, if id == A_HALO { arm.tint } else { rgb(1.0, 0.70, 0.34) }, 5.0 + arm.kick * 3.0)
+}
+
+// ── what things are made of ─────────────────────────────────────────────────────────────────────────
+pub const ST_PLASTER: u32 = 0
+pub const ST_STONE: u32 = 1
+pub const ST_METAL: u32 = 2
+pub const ST_WOOD: u32 = 3
+pub const ST_VELVET: u32 = 4
+pub const ST_GLASS: u32 = 5
+pub const ST_BRICK: u32 = 6
+pub fn stuff_of(mesh: u32) -> u32 {
+    match mesh {
+        M_COLUMN | M_STUMP | M_STATUE | M_PLANT => ST_STONE
+        M_SPEAKER | M_DJ | M_STANCHION | M_BREAKER | M_BUCKET | M_LAMP | M_TRUSS | M_FRAME | M_MIRRORBALL | M_CHANDELIER | M_POST => ST_METAL
+        M_TABLE | M_TABLE_LOW | M_BAR | M_SHELF | M_DOOR => ST_WOOD
+        M_STOOL | M_ARMCHAIR | M_BOOTH => ST_VELVET
+        M_PANE | 46 | 47 | 48 => ST_GLASS
+        _ => ST_PLASTER
+    }
+}
+/// Something fast meets something still. `n` points out of the surface, `d` is the way it was going.
+pub fn Game.impact(mut g: Game, p: V3, n: V3, d: V3, stuff: u32, tint: Tint, power: f32) {
+    let off = n.sub(d.mul(0.25)).add(v3(0.0, 0.25, 0.0)).unit()
+    let few = (power * 4.0 + 0.5).to_u32()
+    match stuff {
+        ST_METAL => {
+            g.sparks(p, off, few * 3, rgb(1.0, 0.74, 0.40), 6.4)
+            g.glow(p, 0.12 + power * 0.07, v3(2.6, 1.7, 0.8), 0.05)
+            g.fx.emit(Particle { p, life: 0.07, max: 0.07, size: 0.16 + power * 0.08, c: v3(4.5, 3.6, 2.4), kind: S_GLINT })
+        }
+        ST_STONE => {
+            g.sparks(p, off, few + 2, rgb(1.0, 0.80, 0.56), 4.6)
+            for _ in 0..few { g.puff(S_SMOKE, p, off.mul(g.vis.range(0.4, 2.4)).add(g.vis.ball().mul(0.4)), 0.05, 0.42, v3(0.62, 0.60, 0.60), 0.34, g.vis.range(0.5, 1.1), 0.7) }
+            g.chips(p, off, few, rgb(0.52, 0.50, 0.52), false, 3.0)
+        }
+        ST_WOOD => {
+            g.chips(p, off, few * 2 + 2, rgb(0.86, 0.56, 0.32), true, 3.8)
+            for _ in 0..few / 2 + 1 { g.puff(S_SMOKE, p, off.mul(g.vis.range(0.4, 1.8)), 0.05, 0.34, v3(0.52, 0.38, 0.26), 0.26, g.vis.range(0.4, 0.8), 0.9) }
+        }
+        ST_VELVET => {
+            // Horsehair and cotton: pale tufts that hang about, and a breath of dyed dust.
+            for _ in 0..few + 4 { g.puff(S_SMOKE, p, off.mul(g.vis.range(0.6, 3.6)).add(g.vis.ball().mul(0.7)), g.vis.range(0.020, 0.052), 0.02, v3(1.0, 0.92, 0.80), 1.0, g.vis.range(0.8, 1.9), 1.5) }
+            for _ in 0..2 { g.puff(S_SMOKE, p, off.mul(g.vis.range(0.3, 1.2)), 0.07, 0.40, v3(tint.r, tint.g, tint.b).mul(0.7).add(v3(0.12, 0.10, 0.09)), 0.30, 0.8, 0.4) }
+        }
+        ST_GLASS => {
+            g.shards(p, off, few + 2, tint, v3(0.02, 0.02, 0.02), 2.6)
+            for _ in 0..few { g.fx.emit(Particle { p, v: off.mul(g.vis.range(1.0, 4.0)).add(g.vis.ball().mul(1.2)), life: 0.35, max: 0.35, size: g.vis.range(0.02, 0.05), fall: 8.0, c: v3(1.6, 2.0, 2.4), kind: S_GLINT }) }
+        }
+        _ => {
+            let c = if stuff == ST_BRICK { v3(0.56, 0.34, 0.28) } else { v3(0.66, 0.62, 0.58) }
+            for _ in 0..few { g.puff(S_SMOKE, p, off.mul(g.vis.range(0.4, 2.8)).add(g.vis.ball().mul(0.35)), 0.06, 0.52, c, 0.36, g.vis.range(0.6, 1.4), 0.5) }
+            g.chips(p, off, few, if stuff == ST_BRICK { rgb(0.42, 0.20, 0.15) } else { rgb(0.56, 0.52, 0.48) }, false, 2.6)
+            g.sparks(p, off, few / 2 + 1, rgb(1.0, 0.72, 0.42), 4.2)
+        }
+    }
+}
+/// Splinters and grit: smaller and quicker than `chunks`.
+fn Game.chips(mut g: Game, p: V3, d: V3, count: u32, tint: Tint, wood: bool, speed: f32) {
+    for _ in 0..count {
+        let v = d.mul(g.vis.range(0.4, 1.2) * speed).add(g.vis.ball().mul(speed * 0.35)).add(v3(0.0, g.vis.range(0.3, 1.8), 0.0))
+        let k = g.vis.range(0.14, 0.38)
+        g.fx.drop(Debris { mesh: if wood { M_CHUNK_B } else { M_CHUNK_A }, p, v, rot: g.vis.ball().mul(3.0), spin: g.vis.ball().mul(20.0), k: if wood { v3(k * 0.5, k * 0.5, k * 2.6) } else { v3(k, k, k) }, tint, rad: 0.012 })
+    }
+}
+
+// ── the floor answers back ──────────────────────────────────────────────────────────────────────────
+pub fn Game.wet(g: Game, p: V3) -> bool {
+    for q in g.floors { if q.mat == 6.0 && p.x > q.x && p.x < q.x + q.w && p.z > q.z && p.z < q.z + q.d { return true } }
+    false
+}
+/// Weight arriving on the floor, or dragging across it, along `v`. Pools splash, everything else gives up dust.
+pub fn Game.scuff(mut g: Game, p: V3, v: V3, power: f32) {
+    let few = (power * 5.0 + 0.5).to_u32()
+    if g.wet(p) {
+        g.fx.emit(Particle { p: v3(p.x, 0.03, p.z), life: 0.45 + power * 0.25, max: 0.45 + power * 0.25, size: 0.16 + power * 0.40, grow: 0.7 + power * 0.8, c: v3(0.55, 1.05, 1.25), a: 0.75, kind: S_SPLASH })
+        for _ in 0..few * 3 {
+            let u = dir(g.vis.range(0.0, std.f32.TAU))
+            let life = g.vis.range(0.25, 0.60)
+            g.fx.emit(Particle { p: v3(p.x, 0.05, p.z).add(u.mul(0.12)), v: u.mul(g.vis.range(0.4, 1.4) * (0.6 + power)).add(v.mul(0.42)).add(v3(0.0, g.vis.range(1.0, 2.6) * (0.6 + power * 0.6), 0.0)), life, max: life, size: g.vis.range(0.010, 0.026), fall: 9.8, c: v3(0.55, 1.0, 1.25), kind: S_BEAD })
+        }
+        return
+    }
+    let c = if p.z > 30.0 { v3(0.34, 0.38, 0.46) } else { v3(0.60, 0.56, 0.54) }
+    for i in 0..few {
+        let u = dir(i.to_f32() * std.f32.TAU / few.to_f32() + g.vis.range(-0.4, 0.4))
+        g.puff(S_DUST, v3(p.x, 0.07, p.z).add(u.mul(0.10)), u.mul(g.vis.range(0.5, 1.5) * (0.4 + power)).add(v.mul(0.16)).add(v3(0.0, 0.10, 0.0)), 0.10 + power * 0.08, 0.34 + power * 0.30, c, 0.20 + power * 0.10, g.vis.range(0.45, 0.9) + power * 0.3, -0.12)
+    }
+}
+
+pub fn Game.blood(mut g: Game, p: V3, d: V3, amount: f32) {
+    // A brush-flick: a few long strokes thrown along the hit, small beads around them, a breath of mist.
+    let n = (amount * 15.0).to_u32()
+    for i in 0..n {
+        let far = i % 3 == 0
+        let v = d.mul(if far { g.vis.range(3.4, 7.0) } else { g.vis.range(0.6, 3.6) }).add(g.vis.ball().mul(if far { 0.7 } else { 1.5 })).add(v3(0.0, g.vis.range(0.2, 2.2), 0.0))
+        let life = g.vis.range(0.35, 0.8)
+        g.fx.emit(Particle { p, v, life, max: life, size: if far { g.vis.range(0.016, 0.030) } else { g.vis.range(0.009, 0.022) }, drag: 0.9, fall: 12.0, c: v3(0.50, 0.006, 0.02), kind: S_DROP })
+    }
+    for _ in 0..2 + (amount * 2.0).to_u32() { g.puff(S_MIST, p, d.mul(g.vis.range(0.8, 3.0)).add(g.vis.ball().mul(0.4)), 0.05, 0.36 + amount * 0.14, v3(0.42, 0.012, 0.030), 0.34, g.vis.range(0.22, 0.5), 0.5) }
+    let reach = g.vis.range(0.4, 1.5)
+    g.fx.stain(Decal { p: v3(p.x + d.x * reach, 0.0, p.z + d.z * reach), r: g.vis.range(0.22, 0.55) * (0.6 + amount * 0.5), yaw: d.heading(), kind: 0.0, seed: g.vis.f(), c: v3(0.20, 0.004, 0.012), a: 0.94, grow: 0.05 })
+}
+pub fn Game.pool(mut g: Game, p: V3) {
+    g.fx.stain(Decal { p: v3(p.x, 0.0, p.z), r: g.vis.range(0.55, 0.95), yaw: g.vis.range(0.0, 6.0), kind: 1.0, seed: g.vis.f(), c: v3(0.14, 0.003, 0.010), a: 0.96, grow: 2.2 })
+}
+pub fn Game.shards(mut g: Game, p: V3, d: V3, count: u32, tint: Tint, spread: V3, speed: f32) {
+    for _ in 0..count {
+        let q = p.add(v3(g.vis.range(-1.0, 1.0) * spread.x, g.vis.range(-1.0, 1.0) * spread.y, g.vis.range(-1.0, 1.0) * spread.z))
+        let v = d.mul(g.vis.range(0.2, 1.0) * speed).add(g.vis.ball().mul(speed * 0.35)).add(v3(0.0, g.vis.range(0.2, 2.2), 0.0))
+        let k = g.vis.range(0.35, 1.15)
+        g.fx.drop(Debris { mesh: M_SHARD + g.vis.pick(2), p: v3(q.x, fmax(q.y, 0.05), q.z), v, rot: g.vis.ball().mul(3.0), spin: g.vis.ball().mul(16.0), k: v3(k, 1.0, k), tint, rad: 0.012, mat: 6.0 })
+    }
+}
+pub fn Game.chunks(mut g: Game, p: V3, d: V3, count: u32, tint: Tint, wood: bool, spread: f32, speed: f32) {
+    for _ in 0..count {
+        let q = p.add(g.vis.ball().mul(spread))
+        let v = d.mul(g.vis.range(0.2, 1.0) * speed).add(g.vis.ball().mul(speed * 0.4)).add(v3(0.0, g.vis.range(0.5, 3.4), 0.0))
+        let k = g.vis.range(0.4, 1.1)
+        let mesh = if wood { M_CHUNK_B } else if g.vis.chance(0.5) { M_CHUNK_A } else { M_CHUNK_C }
+        g.fx.drop(Debris { mesh, p: v3(q.x, fmax(q.y, 0.1), q.z), v, rot: g.vis.ball().mul(3.0), spin: g.vis.ball().mul(11.0), k: v3(k, k, k), tint, rad: if wood { 0.03 * k } else { 0.08 * k } })
+    }
+}
+pub fn Game.dust(mut g: Game, p: V3, count: u32, size: f32, shade: f32) {
+    for _ in 0..count {
+        let v = v3(g.vis.range(-1.6, 1.6), g.vis.range(0.1, 0.9), g.vis.range(-1.6, 1.6))
+        g.smoke(v3(p.x, fmax(p.y, 0.1), p.z), v, size * g.vis.range(0.6, 1.3), shade * 1.4, 0.24, g.vis.range(0.7, 1.7))
+    }
+}
+/// Brief freeze that sells an impact. Real time.
+pub fn Game.punch(mut g: Game, stop: f32, shake: f32) {
+    if g.opt.cinema { g.stop = fmax(g.stop, stop) }
+    g.cam.trauma = fmin(g.cam.trauma + shake, 1.0)
+}
+/// Bend time: run at `to` for `secs` of real time.
+pub fn Game.slowmo(mut g: Game, to: f32, secs: f32) {
+    if !g.opt.cinema { return }
+    if g.slow <= 0.0 || to <= g.slow_to { g.slow_to = to; g.slow = fmax(g.slow, secs) }
+}
+
+// ── signatures ──────────────────────────────────────────────────────────────────────────────────────
+/// 0 the stopped clock of a perfect dodge, 1 the fan of a counter, 2 the sunburst of a finisher.
+pub fn Game.sign(mut g: Game, style: f32, p: V3, yaw: f32, size: f32, c: V3, life: f32) {
+    g.fx.emit(Particle { p, v: v3(style, yaw, 0.0), life, max: life, size, c, kind: S_SIGN })
+}
+/// Draw the path a limb or blade takes through move `act`, up to just past the moment it lands.
+pub fn Game.sweep(mut g: Game, i: u64, act: u32) {
+    let a = g.act[i]
+    let arm = arm_of(a.arm)
+    let hit = g.lib.v[act.to_u64()].hit
+    let blade = arm.grip == Grip.Blade
+    let steel: f32 = match a.arm { A_RAPIER => 0.92, A_CUE => 1.05, _ => 0.56 }
+    let me = i == 0
+    // Eight looks at the move. Whatever travels furthest is what cuts.
+    let tip: [[V3; 8]; 5] = [[V3 {}; 8]; 5]
+    let hub: [V3; 8] = [V3 {}; 8]
+    let hips = V3 {}
+    let ends = [skel.HAND_R, skel.HAND_L, skel.FOOT_R, skel.FOOT_L]
+    // An axe kick only cuts on the way down.
+    let t0 = if act == V_AXE { hit - 0.07 } else { fmax(hit - 0.17, 0.0) }
+    for n in 0..8 {
+        let pose = g.lib.sample(act, mix(t0, hit + 0.05, n.to_f32() / 7.0))
+        let b = g.rig.solve(a.root, pose)
+        for e in 0..4 { tip[e][n] = b.j[ends[e]] }
+        let m = b.hold(a.root, pose)
+        tip[4][n] = m.o.add(m.z.mul(steel))
+        hub[n] = b.j[skel.CHEST]
+        if n == 6 { hips = b.j[skel.HIPS] }
+    }
+    let k: u64 = 4
+    if !blade {
+        let best: f32 = 0.0
+        for e in 0..4 {
+            let run: f32 = 0.0
+            for n in 1..8 { run += tip[e][n].sub(tip[e][n - 1]).len() }
+            if run > best { best = run; k = e }
+        }
+        if best < 0.5 { return }
+    }
+    let end = tip[k][6]
+    let c = if k == 2 || k == 3 { hips } else { hub[6] }
+    let col = if blade { v3(arm.tint.r, arm.tint.g, arm.tint.b).mul(if me { 2.3 } else { 1.3 }) } else if me { v3(0.62, 0.78, 1.15).mul(0.62) } else { v3(1.2, 0.50, 0.38).mul(0.5) }
+    // How far round it goes, and about what.
+    let arc: f32 = 0.0
+    let axis = V3 {}
+    let turns: [f32; 8] = [0.0; 8]
+    for n in 1..8 {
+        let u = tip[k][n - 1].sub(hub[n - 1].lerp(c, 0.5)).unit()
+        let v = tip[k][n].sub(hub[n].lerp(c, 0.5)).unit()
+        let x = u.cross(v)
+        axis = axis.add(x)
+        arc += std.f32.asin(clamp(x.len(), 0.0, 1.0))
+        turns[n] = arc
+    }
+    // Straight thrusts leave a line, not an arc; fists leave nothing.
+    if arc < 0.75 {
+        if !blade { return }
+        let o = v3(c.x, end.y, c.z)
+        g.fx.emit(Particle { p: o, v: end.sub(o).mul(1.25), life: 0.20, max: 0.20, size: 0.034, c: col.mul(2.0), kind: S_TRAIL })
+        return
+    }
+    // Middle of the stroke by angle, so the crescent is fattest where the edge moves fastest.
+    let m: u64 = 1
+    while m < 6 && turns[m] < arc * 0.55 { m += 1 }
+    let mid = tip[k][m]
+    let o = v3(c.x, mix(c.y, mix(mid.y, end.y, 0.5), 0.85), c.z)
+    let n = axis.unit()
+    // Heading within the blade's plane that is level with the floor.
+    let u = v3(n.z, 0.0, 0.0 - n.x).unit2()
+    if n.y.abs() > 0.80 || u.len2() < 0.5 { u = mid.sub(o).unit2() } else if u.dot(end.sub(o)) < 0.0 { u = u.mul(-1.0) }
+    let go = n.cross(u)
+    let tilt = std.f32.atan2(go.y, go.dot(v3(u.z, 0.0, 0.0 - u.x)))
+    let far = fmax(mid.sub(o).len(), end.sub(o).len())
+    let life: f32 = if blade { 0.26 } else { 0.18 }
+    g.fx.emit(Particle { p: o, v: v3(u.heading(), tilt, clamp(arc * 1.12, 1.1, 4.4)), life, max: life, size: clamp(far, 0.5, 2.1) + 0.06, c: col, kind: S_SLASH })
+}

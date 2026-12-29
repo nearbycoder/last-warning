@@ -1,0 +1,82 @@
+/// The one skeleton every humanoid shares. This file is compiled into BOTH the game engine and the
+/// Bloodshot asset tool (tools/assets.sh copies it), so bind poses can never drift apart.
+/// Metres, Y up, facing +Z, right hand at -X. A-pose arms.
+namespace skel
+
+pub const BONES: u64 = 20
+
+pub const HIPS: u64 = 0
+pub const SPINE: u64 = 1
+pub const CHEST: u64 = 2
+pub const HEAD: u64 = 3
+pub const ARM_L: u64 = 4
+pub const FORE_L: u64 = 5
+pub const HAND_L: u64 = 6
+pub const ARM_R: u64 = 7
+pub const FORE_R: u64 = 8
+pub const HAND_R: u64 = 9
+pub const THIGH_L: u64 = 10
+pub const SHIN_L: u64 = 11
+pub const FOOT_L: u64 = 12
+pub const THIGH_R: u64 = 13
+pub const SHIN_R: u64 = 14
+pub const FOOT_R: u64 = 15
+pub const TAIL_L: u64 = 16
+pub const TAIL_L2: u64 = 17
+pub const TAIL_R: u64 = 18
+pub const TAIL_R2: u64 = 19
+
+pub const PARENT: [i32; 20] = [-1, 0, 1, 2, 2, 4, 5, 2, 7, 8, 0, 10, 11, 0, 13, 14, 0, 16, 0, 18]
+
+/// Bind-pose joint positions, xyz per bone.
+pub const BIND: [f32; 60] = [
+    0.0, 0.96, 0.0,
+    0.0, 1.08, 0.0,
+    0.0, 1.26, 0.0,
+    0.0, 1.52, 0.0,
+    0.20, 1.46, 0.0,
+    0.393, 1.230, 0.0,
+    0.566, 1.023, 0.0,
+    -0.20, 1.46, 0.0,
+    -0.393, 1.230, 0.0,
+    -0.566, 1.023, 0.0,
+    0.10, 0.93, 0.0,
+    0.105, 0.50, 0.01,
+    0.11, 0.085, -0.02,
+    -0.10, 0.93, 0.0,
+    -0.105, 0.50, 0.01,
+    -0.11, 0.085, -0.02,
+    0.10, 0.92, -0.10,
+    0.12, 0.70, -0.15,
+    -0.10, 0.92, -0.10,
+    -0.12, 0.70, -0.15
+]
+
+/// Bind-pose bone tips, xyz per bone (used for skin weights and hit capsules).
+pub const TIP: [f32; 60] = [
+    0.0, 1.08, 0.0,
+    0.0, 1.26, 0.0,
+    0.0, 1.50, 0.0,
+    0.0, 1.80, 0.01,
+    0.393, 1.230, 0.0,
+    0.566, 1.023, 0.0,
+    0.65, 0.92, 0.0,
+    -0.393, 1.230, 0.0,
+    -0.566, 1.023, 0.0,
+    -0.65, 0.92, 0.0,
+    0.105, 0.50, 0.01,
+    0.11, 0.085, -0.02,
+    0.115, 0.03, 0.17,
+    -0.105, 0.50, 0.01,
+    -0.11, 0.085, -0.02,
+    -0.115, 0.03, 0.17,
+    0.12, 0.70, -0.15,
+    0.13, 0.46, -0.19,
+    -0.12, 0.70, -0.15,
+    -0.13, 0.46, -0.19
+]
+
+pub const NAMES: [str; 20] = [
+    "hips", "spine", "chest", "head", "arm_l", "fore_l", "hand_l", "arm_r", "fore_r", "hand_r",
+    "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r", "tail_l", "tail_l2", "tail_r", "tail_r2"
+]

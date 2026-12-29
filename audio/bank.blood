@@ -1,0 +1,791 @@
+/// Every sound effect, synthesised. The first 38 match the S_* ids in game/weapons/arsenal.blood; the rest belong to
+/// the mixer. Each is built in layers (transient, body, tail, room) and most come in several takes, so a burst of
+/// fire is never the same sample twice.
+namespace synth
+
+@derive(Copy)
+pub struct Spec { pub secs: f32, pub takes: u32 = 1, pub peak: f32 = 0.85 }
+/// Length, number of takes and peak level. Peaks are set by ear-weighted loudness, not all to the ceiling.
+pub const SPEC: [Spec; 47] = [
+    Spec { secs: 0.62, takes: 5 }, Spec { secs: 1.30, takes: 3 }, Spec { secs: 0.40, takes: 6 }, Spec { secs: 1.30, takes: 3 }, Spec { secs: 0.85, takes: 5 }, Spec { secs: 1.40, takes: 3 }
+    Spec { secs: 0.14, takes: 2, peak: 0.50 }, Spec { secs: 0.58, takes: 2, peak: 0.60 }, Spec { secs: 0.36, takes: 5 }, Spec { secs: 0.50, takes: 4 }
+    Spec { secs: 0.32, takes: 4, peak: 0.55 }, Spec { secs: 0.60, takes: 3 }, Spec { secs: 1.05, takes: 4, peak: 0.80 }, Spec { secs: 0.85, takes: 3, peak: 0.80 }, Spec { secs: 2.00, takes: 2, peak: 0.82 }
+    Spec { secs: 0.85, takes: 4 }, Spec { secs: 1.40, takes: 3 }, Spec { secs: 0.50, takes: 5 }, Spec { secs: 0.18, takes: 4, peak: 0.70 }, Spec { secs: 0.45, takes: 3, peak: 0.60 }
+    Spec { secs: 0.75, takes: 3, peak: 0.60 }, Spec { secs: 0.34, takes: 3, peak: 0.60 }, Spec { secs: 1.00, peak: 0.80 }, Spec { secs: 0.75, peak: 0.80 }, Spec { secs: 1.60, peak: 0.80 }
+    Spec { secs: 2.10, takes: 4, peak: 0.80 }, Spec { secs: 0.45, peak: 0.70 }, Spec { secs: 0.66, peak: 0.80 }, Spec { secs: 2.50, takes: 2 }, Spec { secs: 0.65, takes: 3 }
+    Spec { secs: 2.00, takes: 2 }, Spec { secs: 0.45, takes: 4, peak: 0.75 }, Spec { secs: 0.34, takes: 4, peak: 0.80 }, Spec { secs: 1.40, peak: 0.80 }, Spec { secs: 1.55, takes: 2, peak: 0.80 }
+    Spec { secs: 0.45, takes: 4, peak: 0.60 }, Spec { secs: 0.85, takes: 4, peak: 0.80 }, Spec { secs: 0.10, peak: 0.45 }
+    Spec { secs: 0.22, takes: 4, peak: 0.70 }, Spec { secs: 0.15, takes: 4, peak: 0.55 }, Spec { secs: 0.20, takes: 4, peak: 0.70 }, Spec { secs: 0.50, takes: 4, peak: 0.65 }
+    Spec { secs: 1.40, takes: 2 }, Spec { secs: 0.60, peak: 0.80 }, Spec { secs: 3.40 }, Spec { secs: 5.00 }, Spec { secs: 2.20 }
+]
+
+/// One effect being built. Layers are added in; `z` decides everything random about this take.
+pub struct Take { pub o: Vec<f32>, pub n: u64, pub z: Noise }
+/// A number that wanders a little from take to take.
+fn Take.near(mut s: Take, x: f32, by: f32) -> f32 { x * (1.0 + by * s.z.next()) }
+/// The shock at the front of a blast: one smooth swing down and up, `w` seconds from middle to peak.
+fn Take.crack(mut s: Take, at: f32, w: f32, g: f32) {
+    let a = frames(at)
+    let m = fewer(frames(w * 9.0), s.n - a)
+    for i in 0..m { let u = i.to_f32() / SR / w - 4.4; s.o[a + i] -= u * (0.5 - u * u * 0.5).exp() * g }
+}
+/// Noise through a filter that glides from `hz` to `to`. `pass` 0 keeps the lows, 1 a band, 2 the highs.
+@derive(Copy)
+struct Burst { at: f32 = 0.0, pass: u32 = 1, hz: f32, to: f32 = 0.0, glide: f32 = 0.03, q: f32 = 0.7, att: f32 = 0.0003, tau: f32, g: f32 }
+fn Take.burst(mut s: Take, b: Burst) {
+    let a = frames(b.at)
+    if a >= s.n { return }
+    let m = fewer(frames(b.att + b.tau * 7.5), s.n - a)
+    let to = if b.to > 0.0 { b.to } else { b.hz }
+    let f = svf(b.hz, b.q)
+    let e = fade(b.tau)
+    let up = 1.0 / (b.att * SR + 1.0)
+    let rise: f32 = 0.0
+    // Narrow bands let less noise through; make up for it.
+    let g = b.g * (if b.pass == 1 { (b.q * 2.0 + 1.0).sqrt() } else { 1.0 })
+    for i in 0..m {
+        if i % 16 == 0 && to != b.hz { f.tune(to + (b.hz - to) * fall(i.to_f32() / SR, b.glide), b.q) }
+        let _ = f.run(s.z.next())
+        let v = if b.pass == 0 { f.lo } else if b.pass == 1 { f.bp } else { f.hi }
+        if rise < 1.0 { rise = least(rise + up, 1.0) }
+        s.o[a + i] += v * (if rise < 1.0 { rise } else { e.next() }) * g
+    }
+}
+/// Weight: a sine that drops from `lift` times its pitch, driven until small speakers can hear it too.
+@derive(Copy)
+struct Thump { at: f32 = 0.0, hz: f32, lift: f32 = 2.5, drop: f32 = 0.014, att: f32 = 0.0012, tau: f32, drive: f32 = 1.6, g: f32 }
+fn Take.thump(mut s: Take, b: Thump) {
+    let a = frames(b.at)
+    if a >= s.n { return }
+    let m = fewer(frames(b.att + b.tau * 7.5), s.n - a)
+    let p = Osc {}
+    let e = fade(b.tau)
+    let d = fade(b.drop)
+    let up = 1.0 / (b.att * SR + 1.0)
+    let rise: f32 = 0.0
+    let g = b.g / soft(b.drive)
+    for i in 0..m {
+        if rise < 1.0 { rise = least(rise + up, 1.0) }
+        let v = p.sin(b.hz / SR * (1.0 + b.lift * d.next()))
+        s.o[a + i] += soft(v * b.drive * (0.35 + 0.65 * e.v)) * (if rise < 1.0 { rise } else { e.next() }) * g
+    }
+}
+/// Air moving past: a band of noise that rises and falls in pitch and level, with an optional flutter of cloth.
+@derive(Copy)
+struct Whoosh { at: f32 = 0.0, secs: f32, lo: f32, hi: f32, to: f32, peak: f32 = 0.4, q: f32 = 1.3, flutter: f32 = 0.0, rate: f32 = 38.0, g: f32 }
+fn Take.whoosh(mut s: Take, b: Whoosh) {
+    let a = frames(b.at)
+    if a >= s.n { return }
+    let m = fewer(frames(b.secs), s.n - a)
+    let f = svf(b.lo, b.q)
+    let h = svf(b.lo * 2.1, 0.8)
+    let g = b.g * (b.q * 2.0 + 1.0).sqrt()
+    let e: f32 = 0.0
+    let de: f32 = 0.0
+    for i in 0..m {
+        if i % 16 == 0 {
+            let t = i.to_f32() / m.to_f32()
+            let u = if t < b.peak { t / b.peak } else { (1.0 - t) / (1.0 - b.peak) }
+            let hz = if t < b.peak { blend(b.lo, b.hi, u * u) } else { blend(b.to, b.hi, u * u) }
+            f.tune(hz, b.q)
+            h.tune(hz * 2.1, 0.8)
+            let want = u * u * (3.0 - 2.0 * u) * (1.0 - b.flutter * (0.5 + 0.5 * turn((i.to_f32() / SR * b.rate * (1.0 + 0.4 * t)) % 1.0)))
+            de = (want - e) / 16.0
+        }
+        e += de
+        let x = s.z.next()
+        let _ = f.run(x)
+        let _ = h.run(x)
+        s.o[a + i] += (f.bp + h.bp * 0.30) * e * g
+    }
+}
+/// Many small strikes scattered in time: shards, splinters, grit, casings.
+@derive(Copy)
+struct Grains { at: f32 = 0.0, secs: f32, count: u32, skew: f32 = 2.0, lo: f32, hi: f32, tau: f32, long: f32, g: f32, parts: u32 = 2, fade: f32 = 0.7 }
+fn Take.grains(mut s: Take, b: Grains) {
+    for _ in 0..b.count {
+        let u = std.f32.pow(s.z.range(0.0, 1.0), b.skew)
+        let at = frames(b.at + u * b.secs)
+        let hz = b.lo * std.f32.pow(b.hi / b.lo, s.z.range(0.0, 1.0))
+        let tau = s.z.range(b.tau, b.long)
+        let g = b.g * s.z.range(0.25, 1.0) * (1.0 - u * b.fade)
+        for k in 0..b.parts { let kf = k.to_f32(); let f = hz * (1.0 + kf * s.z.range(0.41, 0.83)); ping(mut s.o, at, f, tau / (1.0 + kf * 0.7), g / (1.0 + kf * 0.6)) }
+    }
+}
+/// Struck metal, glass or stone: a list of partials over `hz`, the high ones shorter.
+fn Take.struck(mut s: Take, at: f32, hz: f32, parts: [f32], tau: f32, damp: f32, g: f32) {
+    let a = frames(at)
+    for k in 0..parts.len() {
+        let kf = k.to_f32()
+        let f = s.near(hz * parts[k], 0.006)
+        let t = s.near(tau / (1.0 + kf * damp), 0.18)
+        let v = s.near(g / (1.0 + kf * 0.22), 0.30)
+        ping(mut s.o, a + k % 3, f, t, v)
+    }
+}
+/// A small hard click: metal parts meeting.
+fn Take.click(mut s: Take, at: f32, hz: f32, g: f32) {
+    s.burst(Burst { at, hz: hz * 1.5, q: 1.4, tau: 0.0016, g: g * 0.8 })
+    s.struck(at, hz, [1.0, 1.47, 2.09, 2.83, 3.71], 0.0065, 0.35, g * 0.45)
+}
+/// Squeeze everything so far: louder without being taller.
+fn Take.drive(mut s: Take, k: f32) { for i in 0..s.n { s.o[i] = soft(s.o[i] * k) } }
+/// Bring up everything above `hz`, then lean on it. Without this a big hit is all chest, and a laptop has no chest.
+fn Take.bite(mut s: Take, hz: f32, k: f32) { let f = svf(hz, 0.6); for i in 0..s.n { let x = s.o[i]; let _ = f.run(x); s.o[i] = soft((x + f.hi * k) * 1.1) } }
+/// Round the tallest spikes over, so the rest can come up: `k` times louder for the same peak.
+fn Take.press(mut s: Take, k: f32) {
+    let top: f32 = 0.0001
+    for i in 0..s.n { if s.o[i].abs() > top { top = s.o[i].abs() } }
+    let g = k / top
+    for i in 0..s.n { s.o[i] = soft(s.o[i] * g) }
+}
+fn Take.lowcut(mut s: Take, hz: f32) { let f = svf(hz, 0.7); for i in 0..s.n { let _ = f.run(s.o[i]); s.o[i] = f.hi } }
+const TAPS: [(f32, f32); 7] = [(0.0113, 0.50), (0.0171, -0.42), (0.0234, 0.37), (0.0317, -0.31), (0.0419, 0.26), (0.0563, -0.20), (0.0731, 0.15)]
+/// The walls. First reflections off marble, then a tail that darkens as it goes.
+fn Take.room(mut s: Take, size: f32, secs: f32, bright: f32, wet: f32) {
+    let q: Vec<f32> = Vec.filled(14000, 0.0)
+    let comb: [u64; 6] = [1237, 1381, 1493, 1607, 1741, 1867]
+    let at: [u64; 6] = [0; 6]
+    let base: [u64; 6] = [0; 6]
+    let fb: [f32; 6] = [0.0; 6]
+    let lp: [f32; 6] = [0.0; 6]
+    let sum: u64 = 0
+    for c in 0..6 { comb[c] = (comb[c].to_f32() * (0.55 + 0.45 * size)).to_u64(); base[c] = sum; sum += comb[c]; fb[c] = std.f32.pow(0.001, comb[c].to_f32() / (secs * SR)) }
+    let damp = 1.0 - fall(1.0, SR / (TAU * bright))
+    let f = svf(bright * 1.6, 0.6)
+    let c2 = svf(150.0, 0.6)
+    let w: Vec<f32> = Vec.filled(s.n, 0.0)
+    for i in 0..s.n {
+        let _ = c2.run(f.run(s.o[i]))
+        let x = c2.hi
+        let y: f32 = 0.0
+        for c in 0..6 {
+            let k = base[c] + at[c]
+            let v = q[k]
+            lp[c] += (v - lp[c]) * damp
+            q[k] = x + lp[c] * fb[c]
+            at[c] = if at[c] + 1 == comb[c] { 0 } else { at[c] + 1 }
+            y += if c % 2 == 0 { v } else { 0.0 - v }
+        }
+        w[i] += y * 0.30 * wet
+        for t in TAPS { let k = i + frames(t.0 * size); if k < s.n { w[k] += x * t.1 * wet } }
+    }
+    for i in 0..s.n { s.o[i] += w[i] }
+}
+/// Level, no DC, no click at either end.
+fn Take.finish(mut s: Take, peak: f32) {
+    let f = svf(26.0, 0.7)
+    let out = fewer(s.n / 4, 9000)
+    for i in 0..s.n {
+        let _ = f.run(s.o[i])
+        let x = f.hi
+        if i < 24 { x = x * i.to_f32() / 24.0 }
+        let e = (s.n - 1 - i).to_f32() / out.to_f32()
+        s.o[i] = if e < 1.0 { x * e * e * (3.0 - 2.0 * e) } else { x }
+    }
+    // The top of a wave can fall between samples, so near any peak look there too.
+    let high: f32 = 0.0001
+    for i in 0..s.n { if s.o[i].abs() > high { high = s.o[i].abs() } }
+    let top = high
+    for q in 1..4 {
+        let c: [f32; 16] = [0.0; 16]
+        for k in 0..16 { let t = k.to_f32() - 7.0 - q.to_f32() * 0.25; c[k] = (std.f32.PI * t).sin() / (std.f32.PI * t) * (0.5 + 0.5 * (std.f32.PI * t / 8.5).cos()) }
+        for i in 8..s.n - 9 {
+            if s.o[i].abs() < high * 0.72 { continue }
+            let y: f32 = 0.0
+            for k in 0..16 { y += s.o[i + k - 7] * c[k] }
+            if y.abs() > top { top = y.abs() }
+        }
+    }
+    let g = peak / top
+    for i in 0..s.n { s.o[i] = s.o[i] * g }
+}
+
+// ── guns ────────────────────────────────────────────────────────────────────────────────────────────
+@derive(Copy)
+struct Gun {
+    /// Shock front: width in seconds and level.
+    wide: f32
+    crack: f32
+    /// Burning-powder hiss right behind it.
+    snap_hz: f32
+    snap: f32
+    /// The bark: noise closing from `open` to `shut`.
+    open: f32
+    shut: f32
+    bark_tau: f32
+    bark: f32
+    /// What the frame of the gun adds.
+    nose_hz: f32
+    nose: f32
+    low: f32
+    low_tau: f32
+    weight: f32
+    drive: f32
+    /// Slide or cylinder: when, and how hard.
+    back: f32
+    fore: f32
+    mech: f32
+    tail_tau: f32
+    tail: f32
+    size: f32
+    ring: f32
+    wet: f32
+    /// Where the bite starts, and how much of it.
+    edge: f32
+    bite: f32
+}
+const GUNS: [Gun; 5] = [
+    // Kite-9: quick and bright, with a slide you can hear.
+    Gun { wide: 0.000075, crack: 1.5, snap_hz: 5200.0, snap: 1.3, open: 6500.0, shut: 620.0, bark_tau: 0.020, bark: 1.7, nose_hz: 1350.0, nose: 0.8, low: 86.0, low_tau: 0.045, weight: 0.62, drive: 2.4, back: 0.036, fore: 0.071, mech: 0.24, tail_tau: 0.085, tail: 0.22, size: 0.75, ring: 0.45, wet: 0.24, edge: 900.0, bite: 1.5 }
+    // Magistrate: a hand cannon. Slow, wide and very low.
+    Gun { wide: 0.000130, crack: 1.6, snap_hz: 3600.0, snap: 1.1, open: 5200.0, shut: 300.0, bark_tau: 0.042, bark: 2.3, nose_hz: 720.0, nose: 0.8, low: 51.0, low_tau: 0.125, weight: 0.82, drive: 3.2, back: 0.120, fore: 0.185, mech: 0.13, tail_tau: 0.260, tail: 0.42, size: 1.25, ring: 1.15, wet: 0.34, edge: 520.0, bite: 2.4 }
+    // Hornet: tight and nasal, so thirty in a row stay thirty.
+    Gun { wide: 0.000060, crack: 1.3, snap_hz: 6100.0, snap: 1.2, open: 7000.0, shut: 900.0, bark_tau: 0.013, bark: 2.0, nose_hz: 1750.0, nose: 1.3, low: 104.0, low_tau: 0.028, weight: 0.60, drive: 2.7, back: 0.024, fore: 0.043, mech: 0.22, tail_tau: 0.050, tail: 0.14, size: 0.6, ring: 0.28, wet: 0.17, edge: 1000.0, bite: 1.0 }
+    // Verdict: a door being kicked off its hinges, then the pump.
+    Gun { wide: 0.000170, crack: 1.4, snap_hz: 2900.0, snap: 1.3, open: 4800.0, shut: 260.0, bark_tau: 0.058, bark: 2.8, nose_hz: 480.0, nose: 0.9, low: 44.0, low_tau: 0.140, weight: 0.84, drive: 3.4, back: 0.290, fore: 0.395, mech: 0.30, tail_tau: 0.240, tail: 0.50, size: 1.2, ring: 1.05, wet: 0.32, edge: 480.0, bite: 2.6 }
+    // Lancer: a whip crack over a hard mid, with a long slap off the far wall.
+    Gun { wide: 0.000055, crack: 1.9, snap_hz: 4600.0, snap: 1.5, open: 7500.0, shut: 420.0, bark_tau: 0.026, bark: 2.0, nose_hz: 1050.0, nose: 1.0, low: 68.0, low_tau: 0.070, weight: 0.72, drive: 2.8, back: 0.030, fore: 0.058, mech: 0.18, tail_tau: 0.180, tail: 0.34, size: 1.5, ring: 0.80, wet: 0.36, edge: 700.0, bite: 2.0 }
+]
+fn Take.gun(mut s: Take, id: u64) {
+    let g = GUNS[id]
+    s.crack(0.0, s.near(g.wide, 0.10), g.crack)
+    s.crack(0.0, s.near(g.wide * 2.7, 0.08), g.crack * 0.55)
+    s.burst(Burst { at: 0.0002, hz: s.near(g.snap_hz, 0.08), q: 0.8, tau: 0.0050, g: g.snap })
+    s.burst(Burst { at: 0.0002, pass: 0, hz: g.open, to: g.shut, glide: g.bark_tau * 0.7, tau: s.near(g.bark_tau, 0.08), g: g.bark })
+    s.burst(Burst { at: 0.0003, hz: s.near(g.nose_hz, 0.05), q: 2.4, tau: g.bark_tau * 1.1, g: g.nose })
+    if id == 3 { for k in 0..5 { let at = s.z.range(0.002, 0.016); let hz = s.z.range(1500.0, 4200.0); s.burst(Burst { at, hz, q: 1.2, tau: 0.004, g: 0.55 }); let _ = k } }
+    // The blast is made solid first. The weight then comes in just behind it, so neither has to make room for the other.
+    s.bite(g.edge, g.bite)
+    s.press(g.drive)
+    s.thump(Thump { at: 0.0006, hz: s.near(g.low, 0.03), lift: 2.6, drop: 0.012, att: 0.0030, tau: g.low_tau, drive: 2.0, g: g.weight })
+    s.drive(1.25)
+    s.burst(Burst { at: 0.004, pass: 0, hz: 2600.0, to: 240.0, glide: g.tail_tau * 0.8, att: 0.006, tau: g.tail_tau, g: g.tail })
+    s.room(g.size, g.ring, 2600.0, g.wet)
+    // The mechanism works in the clear, after the blast has moved off.
+    let hz: f32 = [2300.0_f32, 1500.0, 2900.0, 1250.0, 2000.0][id]
+    s.click(s.near(g.back, 0.05), s.near(hz, 0.05), g.mech)
+    s.click(s.near(g.fore, 0.05), s.near(hz * 0.78, 0.05), g.mech * 1.15)
+    if id == 3 { s.burst(Burst { at: 0.255, hz: 1900.0, to: 900.0, glide: 0.05, q: 1.1, att: 0.030, tau: 0.012, g: 0.16 }); s.burst(Burst { at: 0.350, hz: 900.0, to: 2100.0, glide: 0.05, q: 1.1, att: 0.035, tau: 0.010, g: 0.16 }); s.thump(Thump { at: 0.395, hz: 170.0, lift: 0.4, tau: 0.018, g: 0.22 }) }
+    if id == 1 { for k in 0..4 { s.click(0.20 + 0.021 * k.to_f32(), 3400.0, 0.030) } }
+    s.press(1.4)
+}
+/// Halo: a coil letting go. No powder, so the front is a spark and the body is falling electricity.
+fn Take.halo(mut s: Take) {
+    s.crack(0.0, 0.000060, 1.2)
+    s.burst(Burst { hz: 5200.0, to: 1600.0, glide: 0.020, q: 0.9, tau: 0.014, g: 1.5 })
+    s.thump(Thump { hz: 46.0, lift: 5.5, drop: 0.030, tau: 0.170, drive: 2.2, g: 1.6 })
+    let m = Osc {}
+    let c = Osc {}
+    let f = svf(3000.0, 1.0)
+    let e = fade(0.16)
+    let d = fade(0.085)
+    let i2 = fade(0.10)
+    for i in 0..frames(1.0) {
+        // Two sines, one bending the other. The bend shrinks faster than the pitch falls, so nothing folds back.
+        let hz = 96.0 + 1500.0 * d.next()
+        let b = m.sin(hz * 1.41 / SR) * 2.6 * i2.next()
+        if i % 16 == 0 { f.tune(500.0 + 5200.0 * i2.v, 1.0) }
+        let p = (c.p + b * 0.159 + 4.0) % 1.0
+        let _ = c.sin(hz / SR)
+        let up = least(i.to_f32() / 40.0, 1.0)
+        s.o[i] += f.run(turn(p)) * e.next() * up * 1.3
+    }
+    s.drive(1.7)
+    // Loose current crawling back over the coil.
+    for _ in 0..26 { let u = s.z.range(0.0, 1.0); let at = 0.03 + u * u * 0.55; let hz = s.z.range(1800.0, 7200.0); s.burst(Burst { at, hz, q: 2.2, tau: s.z.range(0.0008, 0.004), g: 0.34 * (1.0 - u * 0.7) }) }
+    s.struck(0.012, 698.5, [1.0, 1.5, 2.0, 3.0, 4.5], 0.34, 0.5, 0.05)
+    s.room(1.4, 1.3, 3800.0, 0.34)
+    s.press(1.7)
+}
+
+// ── bodies ──────────────────────────────────────────────────────────────────────────────────────────
+/// A blow: the slap of the surface, the weight behind it, something soft giving way, and cloth.
+fn Take.blow(mut s: Take, low: f32, tau: f32, slap_hz: f32, slap: f32, meat: f32, cloth: f32) {
+    s.crack(0.0, 0.00022, 0.9 * slap)
+    s.burst(Burst { hz: s.near(slap_hz, 0.12), to: slap_hz * 0.45, glide: 0.006, q: 0.9, tau: 0.0060, g: 1.35 * slap })
+    s.burst(Burst { at: 0.001, hz: s.near(430.0, 0.12), to: 230.0, glide: 0.020, q: 1.1, att: 0.0015, tau: s.near(0.026, 0.15), g: 1.5 * meat })
+    s.thump(Thump { hz: s.near(low, 0.05), lift: 2.1, drop: 0.013, tau, drive: 2.2, g: 1.7 })
+    s.thump(Thump { hz: s.near(low * 2.6, 0.06), lift: 0.8, drop: 0.010, tau: tau * 0.35, drive: 1.2, g: 0.6 })
+    s.drive(1.9)
+    s.bite(520.0, 0.6 + 2.6 * slap)
+    s.burst(Burst { at: 0.012, pass: 2, hz: 2600.0, q: 0.7, att: 0.010, tau: 0.040, g: 0.10 * cloth })
+    s.grains(Grains { at: 0.004, secs: 0.05, count: 9, lo: 900.0, hi: 2600.0, tau: 0.0012, long: 0.0035, g: 0.16 * slap })
+}
+/// Small fractures close together, dry and woody.
+fn Take.crunch(mut s: Take, at: f32, secs: f32, count: u32, g: f32) {
+    s.grains(Grains { at, secs, count, skew: 1.5, lo: 620.0, hi: 3400.0, tau: 0.0010, long: 0.0055, g, parts: 3, fade: 0.55 })
+    for _ in 0..count / 2 { let a = at + s.z.range(0.0, secs); let hz = s.z.range(1600.0, 5200.0); s.burst(Burst { at: a, hz, q: 1.3, tau: 0.0011, g: g * 0.7 }) }
+}
+const PLATE: [f32; 14] = [1.0, 1.34, 1.79, 2.21, 2.77, 3.36, 3.89, 4.62, 5.43, 6.17, 7.31, 8.24, 9.68, 11.3]
+const GLASS: [f32; 6] = [1.0, 1.72, 2.41, 3.28, 4.37, 5.91]
+const STEEL: [f32; 9] = [1.0, 1.505, 2.76, 3.63, 5.40, 6.87, 8.93, 10.4, 12.1]
+/// Brass section, synthesised: a stack of saws opening and closing through one filter.
+fn Take.brass(mut s: Take, at: f32, secs: f32, notes: [f32], bright: f32, g: f32) {
+    let a = frames(at)
+    if a >= s.n { return }
+    let m = fewer(frames(secs), s.n - a)
+    let f = svf(300.0, 0.9)
+    let f2 = svf(300.0, 0.7)
+    let osc: [Osc; 16] = [Osc {}; 16]
+    let d: [f32; 16] = [0.0; 16]
+    let k = notes.len() * 2
+    for v in 0..k { osc[v].p = (v.to_f32() * 0.377) % 1.0; d[v] = note(notes[v / 2]) * (if v % 2 == 0 { 0.9972 } else { 1.0031 }) }
+    let gg = g / k.to_f32().sqrt()
+    for i in 0..m {
+        let t = i.to_f32() / SR
+        if i % 16 == 0 {
+            let open = (1.0 - fall(t, 0.016)) * (0.30 + 0.70 * fall(t, 0.16))
+            f.tune(260.0 + bright * open, 0.9)
+            f2.tune(500.0 + bright * 1.6 * open, 0.7)
+        }
+        let x: f32 = 0.0
+        let bend = 1.0 - 0.018 * fall(t, 0.022)
+        for v in 0..k { x += osc[v].saw(d[v] * bend) }
+        let e = least(least(t * 180.0, (m - i).to_f32() / SR * 9.0), 1.0)
+        s.o[a + i] += soft(f2.run(f.run(x * 0.6)) * 1.2) * e * gg
+    }
+}
+/// A bell-like partial stack in tune with the score.
+fn Take.bell(mut s: Take, at: f32, n: f32, tau: f32, g: f32) {
+    let hz = midi(n)
+    let a = frames(at)
+    for q in [(1.0_f32, 1.0_f32, 1.0_f32), (1.0019, 0.8, 0.6), (2.0, 0.55, 0.42), (3.0, 0.30, 0.20), (4.02, 0.22, 0.24), (6.1, 0.10, 0.12), (9.2, 0.05, 0.10)] { ping(mut s.o, a, hz * q.0, tau * q.1, g * q.2) }
+}
+/// The motif of the score, whole or in part: C, D flat, G, A flat.
+const THEME: [f32; 4] = [72.0, 73.0, 67.0, 68.0]
+
+fn Take.build(mut s: Take, id: u32, take: u32) {
+    match id {
+        0 | 1 | 2 | 3 | 4 => s.gun(id.to_u64())
+        5 => s.halo()
+        // Dry trigger: a hammer falling on nothing.
+        6 => { s.click(0.001, s.near(2700.0, 0.06), 0.9); s.click(0.017, s.near(1650.0, 0.06), 0.55); s.thump(Thump { hz: 210.0, lift: 0.5, tau: 0.008, g: 0.30 }); s.room(0.4, 0.12, 4000.0, 0.15) }
+        // Reload: magazine out, magazine home, slide.
+        7 => {
+            s.burst(Burst { hz: 2100.0, to: 1200.0, glide: 0.04, q: 1.0, att: 0.018, tau: 0.016, g: 0.30 })
+            s.click(0.022, 1900.0, 0.55)
+            s.burst(Burst { at: 0.150, hz: 1500.0, to: 2600.0, glide: 0.04, q: 1.0, att: 0.030, tau: 0.010, g: 0.26 })
+            s.click(0.188, s.near(1350.0, 0.05), 0.95)
+            s.thump(Thump { at: 0.188, hz: 145.0, lift: 0.7, tau: 0.020, g: 0.75 })
+            s.burst(Burst { at: 0.300, hz: 2400.0, to: 3400.0, glide: 0.03, q: 1.3, att: 0.028, tau: 0.008, g: 0.34 })
+            s.click(0.338, 2500.0, 0.70)
+            s.click(0.392, s.near(1750.0, 0.05), 1.15)
+            s.thump(Thump { at: 0.392, hz: 190.0, lift: 0.5, tau: 0.012, g: 0.45 })
+            s.struck(0.392, 3150.0, [1.0, 1.41, 1.93], 0.030, 0.4, 0.09)
+            s.room(0.5, 0.20, 4200.0, 0.16)
+        }
+        8 => { s.blow(94.0, 0.052, 1700.0, 1.0, 1.0, 1.0); s.crunch(0.003, 0.022, 5, 0.12); s.room(0.6, 0.22, 2600.0, 0.16); s.press(1.5) }
+        9 => { s.blow(60.0, 0.090, 1050.0, 0.85, 1.25, 1.3); s.crunch(0.005, 0.040, 7, 0.14); s.whoosh(Whoosh { secs: 0.10, lo: 300.0, hi: 900.0, to: 200.0, peak: 0.1, g: 0.16 }); s.room(0.9, 0.34, 2200.0, 0.20); s.press(1.5) }
+        10 => { let hi = s.near(1500.0, 0.14); s.whoosh(Whoosh { secs: 0.30, lo: 280.0, hi, to: 420.0, peak: 0.42, q: 1.5, g: 1.0 }); s.whoosh(Whoosh { at: 0.02, secs: 0.24, lo: 900.0, hi: 3600.0, to: 1200.0, peak: 0.40, q: 0.8, flutter: 0.5, rate: s.near(44.0, 0.2), g: 0.30 }) }
+        // Guard broken: the moment someone is there to be finished, so it has to say so.
+        11 => {
+            s.crack(0.0, 0.00016, 0.8)
+            s.crunch(0.0, 0.050, 16, 0.55)
+            s.thump(Thump { hz: 74.0, lift: 2.2, tau: 0.075, drive: 2.0, g: 1.4 })
+            s.burst(Burst { hz: 520.0, to: 260.0, q: 1.2, tau: 0.030, g: 0.9 })
+            s.drive(1.5)
+            s.bite(700.0, 1.6)
+            s.crunch(0.070, 0.090, 9, 0.22)
+            s.struck(0.004, 311.1, [1.0, 1.414, 2.0, 2.83], 0.13, 0.5, 0.10)
+            s.room(1.0, 0.45, 2400.0, 0.24)
+            s.press(1.6)
+        }
+        // Shield, dropped steel, a parried hand: one plate, hit hard.
+        12 => {
+            s.crack(0.0, 0.00007, 0.7)
+            s.burst(Burst { hz: 4200.0, q: 0.9, tau: 0.0040, g: 0.9 })
+            s.struck(0.0, s.near(418.0, 0.05), PLATE, 0.30, 0.20, 0.30)
+            s.struck(0.0006, s.near(431.0, 0.05), PLATE, 0.11, 0.16, 0.24)
+            s.thump(Thump { hz: 128.0, lift: 1.1, tau: 0.045, g: 0.85 })
+            s.drive(1.25)
+            s.room(1.1, 0.70, 4200.0, 0.22)
+        }
+        // A bottle: pop, spray, and a few pieces that keep going.
+        13 => {
+            s.crack(0.0, 0.00006, 0.8)
+            s.burst(Burst { pass: 2, hz: 4200.0, tau: 0.016, g: 0.55 })
+            s.burst(Burst { hz: 1500.0, to: 2600.0, q: 1.6, tau: 0.007, g: 0.7 })
+            s.struck(0.0, s.near(1350.0, 0.10), GLASS, 0.030, 0.3, 0.20)
+            s.grains(Grains { at: 0.001, secs: 0.09, count: 34, lo: 2400.0, hi: 9500.0, tau: 0.004, long: 0.022, g: 0.26, parts: 3 })
+            s.grains(Grains { at: 0.12, secs: 0.50, count: 26, skew: 1.4, lo: 2800.0, hi: 8800.0, tau: 0.006, long: 0.040, g: 0.12, parts: 3 })
+            s.thump(Thump { hz: 160.0, lift: 1.0, tau: 0.018, g: 0.4 })
+            s.room(1.0, 0.55, 6000.0, 0.20)
+        }
+        // A whole pane: the snap, the sheet coming down, and the floor taking it.
+        14 => {
+            s.crack(0.0, 0.00009, 1.2)
+            s.burst(Burst { pass: 2, hz: 3000.0, tau: 0.030, g: 0.75 })
+            s.burst(Burst { hz: 900.0, to: 2200.0, glide: 0.05, q: 0.9, tau: 0.045, g: 0.85 })
+            s.thump(Thump { hz: 70.0, lift: 2.4, tau: 0.095, drive: 2.0, g: 1.5 })
+            s.struck(0.0, s.near(780.0, 0.06), GLASS, 0.055, 0.25, 0.22)
+            s.drive(1.3)
+            s.grains(Grains { at: 0.002, secs: 0.22, count: 90, skew: 1.6, lo: 1900.0, hi: 9800.0, tau: 0.004, long: 0.026, g: 0.22, parts: 3 })
+            // The rest lands a third of a second later.
+            s.burst(Burst { at: 0.24, pass: 2, hz: 3400.0, att: 0.070, tau: 0.120, g: 0.13 })
+            s.grains(Grains { at: 0.26, secs: 0.30, count: 110, skew: 1.0, lo: 2100.0, hi: 10500.0, tau: 0.004, long: 0.034, g: 0.17, parts: 2, fade: 0.3 })
+            s.grains(Grains { at: 0.50, secs: 1.15, count: 60, skew: 1.5, lo: 2600.0, hi: 8600.0, tau: 0.008, long: 0.060, g: 0.11, parts: 3 })
+            s.room(1.4, 1.10, 6000.0, 0.22)
+            s.press(1.4)
+        }
+        // Furniture: a split plank, splinters, bits of it bouncing.
+        15 => {
+            s.crack(0.0, 0.00020, 0.9)
+            s.burst(Burst { hz: 1300.0, to: 520.0, glide: 0.012, q: 1.0, tau: 0.014, g: 1.2 })
+            s.struck(0.0, s.near(176.0, 0.08), [1.0, 1.58, 2.24, 2.92, 3.88, 5.1, 6.7], 0.036, 0.22, 0.62)
+            s.thump(Thump { hz: 88.0, lift: 1.4, tau: 0.050, drive: 1.8, g: 1.0 })
+            s.crunch(0.004, 0.110, 20, 0.34)
+            s.drive(1.5)
+            for k in 0..5 { let at = 0.13 + k.to_f32() * s.z.range(0.075, 0.115); let hz = s.z.range(240.0, 620.0); s.struck(at, hz, [1.0, 1.72, 2.6, 3.9], 0.016, 0.3, 0.26 / (1.0 + k.to_f32() * 0.5)) }
+            s.room(0.9, 0.38, 3000.0, 0.20)
+            s.press(1.5)
+        }
+        // Marble and plaster: a deep break, then rubble and dust.
+        16 => {
+            s.crack(0.0, 0.00026, 1.1)
+            s.burst(Burst { pass: 0, hz: 3600.0, to: 420.0, glide: 0.030, tau: 0.050, g: 1.7 })
+            s.thump(Thump { hz: 46.0, lift: 2.2, drop: 0.020, tau: 0.150, drive: 2.2, g: 1.9 })
+            s.struck(0.0, s.near(265.0, 0.07), [1.0, 1.66, 2.51, 3.7, 5.3], 0.022, 0.2, 0.5)
+            s.drive(1.9)
+            s.bite(420.0, 2.6)
+            s.grains(Grains { at: 0.015, secs: 0.20, count: 46, skew: 1.3, lo: 420.0, hi: 3000.0, tau: 0.002, long: 0.012, g: 0.24, parts: 3 })
+            s.grains(Grains { at: 0.22, secs: 0.75, count: 34, skew: 1.5, lo: 480.0, hi: 2600.0, tau: 0.003, long: 0.014, g: 0.15, parts: 3 })
+            s.burst(Burst { at: 0.05, hz: 2600.0, to: 1200.0, glide: 0.3, q: 0.6, att: 0.080, tau: 0.200, g: 0.085 })
+            s.room(1.4, 0.95, 2600.0, 0.24)
+            s.press(1.8)
+        }
+        // Someone landing. Also a round going in, played quick and quiet.
+        17 => {
+            s.blow(52.0, 0.075, 720.0, 0.55, 1.35, 1.6)
+            s.thump(Thump { at: s.near(0.058, 0.2), hz: 70.0, lift: 1.2, tau: 0.045, drive: 1.6, g: 0.55 })
+            s.burst(Burst { at: 0.055, hz: 480.0, q: 0.9, att: 0.004, tau: 0.030, g: 0.28 })
+            s.burst(Burst { at: 0.030, hz: 2300.0, q: 0.6, att: 0.030, tau: 0.070, g: 0.07 })
+            s.room(0.8, 0.30, 2000.0, 0.18)
+            s.press(1.5)
+        }
+        18 => s.step(1900.0, 0.75, 132.0, 0.7, 0.35)
+        // Cloth and a shoulder over the floor.
+        19 => {
+            s.whoosh(Whoosh { secs: 0.40, lo: 320.0, hi: s.near(1150.0, 0.10), to: 260.0, peak: 0.30, q: 0.9, flutter: 0.35, rate: 27.0, g: 0.85 })
+            s.whoosh(Whoosh { at: 0.01, secs: 0.24, lo: 1800.0, hi: 4300.0, to: 1500.0, peak: 0.25, q: 0.7, flutter: 0.7, rate: 52.0, g: 0.26 })
+            s.thump(Thump { at: s.near(0.105, 0.1), hz: 78.0, lift: 1.2, att: 0.004, tau: 0.040, g: 0.42 })
+            s.burst(Burst { at: 0.10, hz: 620.0, q: 0.9, att: 0.006, tau: 0.040, g: 0.26 })
+            s.room(0.7, 0.25, 2600.0, 0.14)
+        }
+        // Knee and hip across polish: a hiss with a bite of grip in it.
+        20 => {
+            s.burst(Burst { hz: 1900.0, to: 760.0, glide: 0.22, q: 0.7, att: 0.016, tau: 0.210, g: 0.75 })
+            s.burst(Burst { hz: 4800.0, to: 2600.0, glide: 0.18, q: 0.6, att: 0.010, tau: 0.150, g: 0.30 })
+            s.thump(Thump { hz: 84.0, lift: 1.5, tau: 0.045, g: 0.75 })
+            s.whoosh(Whoosh { secs: 0.45, lo: 240.0, hi: 700.0, to: 180.0, peak: 0.2, flutter: 0.4, rate: 31.0, g: 0.40 })
+            let hz = s.near(1240.0, 0.08)
+            for k in 0..7 { s.struck(0.045 + k.to_f32() * 0.0135, hz * (1.0 + k.to_f32() * 0.012), [1.0, 2.01, 3.02], 0.008, 0.6, 0.045) }
+            s.room(0.9, 0.35, 3000.0, 0.16)
+        }
+        // Hand on a grip: leather, then the weight of it settling.
+        21 => { s.burst(Burst { hz: 900.0, q: 0.9, att: 0.004, tau: 0.018, g: 0.55 }); s.click(0.022, s.near(2100.0, 0.06), 0.7); s.click(0.060, s.near(1450.0, 0.06), 0.85); s.thump(Thump { at: 0.058, hz: 165.0, lift: 0.6, tau: 0.016, g: 0.55 }); s.struck(0.060, 2790.0, [1.0, 1.5, 2.76], 0.045, 0.4, 0.10); s.room(0.5, 0.22, 4200.0, 0.16) }
+        // Focus: the air goes out of the room, down to a low F. And comes back.
+        22 => {
+            s.thump(Thump { hz: 43.65, lift: 7.0, drop: 0.110, att: 0.006, tau: 0.300, drive: 1.8, g: 1.2 })
+            s.whoosh(Whoosh { secs: 0.75, lo: 5200.0, hi: 3800.0, to: 160.0, peak: 0.06, q: 1.1, g: 0.55 })
+            s.bell(0.0, 77.0, 0.30, 0.10)
+            s.bell(0.055, 72.0, 0.36, 0.10)
+            s.bell(0.110, 65.0, 0.45, 0.12)
+            s.room(1.6, 1.4, 2200.0, 0.40)
+        }
+        23 => {
+            s.whoosh(Whoosh { secs: 0.52, lo: 180.0, hi: 5200.0, to: 3000.0, peak: 0.94, q: 1.1, g: 0.85 })
+            s.bell(0.10, 65.0, 0.12, 0.07)
+            s.bell(0.20, 72.0, 0.12, 0.08)
+            s.bell(0.30, 77.0, 0.14, 0.09)
+            s.thump(Thump { at: 0.485, hz: 62.0, lift: 2.0, tau: 0.070, g: 1.0 })
+            s.burst(Burst { at: 0.485, hz: 3000.0, q: 0.8, tau: 0.010, g: 0.5 })
+            s.room(1.0, 0.45, 3600.0, 0.22)
+        }
+        // Perfect dodge. The blade goes past, the room holds its breath, two bells: C, G.
+        24 => {
+            s.whoosh(Whoosh { secs: 0.24, lo: 5200.0, hi: 6400.0, to: 500.0, peak: 0.10, q: 1.6, g: 0.75 })
+            s.thump(Thump { hz: 49.0, lift: 3.2, drop: 0.030, att: 0.003, tau: 0.220, drive: 1.7, g: 1.05 })
+            s.bell(0.004, 84.0, 0.42, 0.26)
+            s.bell(0.078, 91.0, 0.62, 0.24)
+            s.bell(0.078, 79.0, 0.70, 0.13)
+            s.grains(Grains { at: 0.08, secs: 0.50, count: 20, skew: 1.2, lo: 4186.0, hi: 9000.0, tau: 0.020, long: 0.080, g: 0.020, parts: 1 })
+            s.room(1.7, 1.9, 5200.0, 0.34)
+            s.press(1.3)
+        }
+        // Rank up. Each rank plays one more note of the theme; the last one lands on the whole band.
+        25 => {
+            let k = take.to_u64() + 1
+            for i in 0..k { let last = i + 1 == k; let n = THEME[i]; s.brass(i.to_f32() * 0.119, if last { 0.75 } else { 0.16 }, [n - 12.0, n], if last { 3400.0 } else { 2600.0 }, 0.75); s.bell(i.to_f32() * 0.119, n + 12.0, if last { 0.5 } else { 0.14 }, 0.10) }
+            let at = (k - 1).to_f32() * 0.119
+            s.thump(Thump { at, hz: 43.65, lift: 2.2, tau: 0.16, g: 0.7 + 0.15 * take.to_f32() })
+            if take == 3 { s.brass(at, 1.40, [41.0, 48.0, 53.0, 56.0, 60.0, 63.0], 2800.0, 1.1); s.burst(Burst { at, pass: 2, hz: 5200.0, tau: 0.35, g: 0.10 }) }
+            s.drive(1.1)
+            s.room(1.5, 1.2, 3600.0, 0.26)
+        }
+        // An attack is coming. Two clean notes that cut through anything.
+        26 => { s.burst(Burst { pass: 2, hz: 6000.0, tau: 0.006, g: 0.45 }); s.struck(0.0, 1864.7, [1.0, 2.0, 2.76, 4.1], 0.060, 0.5, 0.40); s.struck(0.052, 2489.0, [1.0, 2.0, 2.76], 0.100, 0.5, 0.42); s.room(0.9, 0.40, 6000.0, 0.16) }
+        // A heavy one: a snarl that leans up a tritone.
+        27 => {
+            let a = Osc {}
+            let b = Osc { p: 0.4 }
+            let c = Osc { p: 0.7 }
+            let f = svf(700.0, 2.0)
+            let m = frames(0.56)
+            for i in 0..m {
+                let t = i.to_f32() / SR
+                if i % 16 == 0 { f.tune(520.0 + 4200.0 * t * (1.0 + 0.5 * turn((t * 31.0) % 1.0)), 1.9) }
+                let d = 87.3 * (1.0 + 0.414 * (1.0 - fall(t, 0.13))) / SR
+                let x = a.saw(d * 2.0) + b.saw(d * 2.0136) + c.saw(d) * 0.8
+                let e = least(least(t * 90.0, (m - i).to_f32() / SR * 6.0), 1.0)
+                s.o[i] += soft(f.run(x) * 0.9) * e * (0.55 + 0.45 * fall(t, 0.22))
+            }
+            s.burst(Burst { hz: 2600.0, q: 1.0, tau: 0.012, g: 0.5 })
+            s.struck(0.0, 1244.5, [1.0, 1.414, 2.83], 0.09, 0.4, 0.16)
+            s.room(1.1, 0.50, 3200.0, 0.18)
+        }
+        // The speaker stack going up.
+        28 => {
+            s.crack(0.0, 0.00030, 1.5)
+            s.burst(Burst { pass: 0, hz: 7000.0, to: 300.0, glide: 0.070, tau: 0.110, g: 2.6 })
+            s.thump(Thump { hz: 34.0, lift: 3.6, drop: 0.045, tau: 0.420, drive: 2.4, g: 2.3 })
+            s.thump(Thump { hz: 61.0, lift: 1.5, drop: 0.030, tau: 0.160, drive: 2.0, g: 1.0 })
+            s.drive(2.5)
+            s.bite(420.0, 2.8)
+            s.burst(Burst { at: 0.02, pass: 0, hz: 1500.0, to: 110.0, glide: 0.45, att: 0.030, tau: 0.520, g: 0.85 })
+            s.grains(Grains { at: 0.06, secs: 1.10, count: 60, skew: 1.7, lo: 380.0, hi: 3800.0, tau: 0.002, long: 0.016, g: 0.12, parts: 3 })
+            for _ in 0..14 { let at = 0.05 + s.z.range(0.0, 0.5); let hz = s.z.range(2000.0, 6500.0); s.burst(Burst { at, hz, q: 1.6, tau: 0.003, g: 0.20 }) }
+            s.room(1.8, 1.9, 1900.0, 0.30)
+            s.press(2.2)
+        }
+        // Vale is hit: all of it in the chest, and a sour note behind the eyes.
+        29 => {
+            s.blow(66.0, 0.110, 900.0, 0.75, 1.5, 0.5)
+            s.struck(0.004, 233.1, [1.0, 1.0595, 2.13, 3.02], 0.17, 0.4, 0.13)
+            s.whoosh(Whoosh { at: 0.03, secs: 0.5, lo: 1400.0, hi: 900.0, to: 180.0, peak: 0.08, q: 0.9, g: 0.22 })
+            s.room(1.1, 0.50, 1300.0, 0.24)
+            s.press(1.5)
+        }
+        // The finisher. Whip, bone, a floor-shaking drop, and the band on F minor.
+        30 => {
+            s.crack(0.0, 0.00008, 1.3)
+            s.crack(0.0, 0.00030, 1.0)
+            s.burst(Burst { hz: 3400.0, to: 900.0, glide: 0.012, q: 0.8, tau: 0.018, g: 1.6 })
+            s.crunch(0.002, 0.060, 14, 0.36)
+            s.thump(Thump { hz: 43.65, lift: 3.4, drop: 0.034, tau: 0.300, drive: 2.3, g: 2.1 })
+            s.burst(Burst { pass: 0, hz: 2600.0, to: 260.0, glide: 0.030, tau: 0.050, g: 1.3 })
+            s.drive(2.1)
+            s.bite(600.0, 2.2)
+            s.brass(0.010, 1.10, [29.0, 41.0, 48.0, 56.0, 60.0, 67.0], if take == 0 { 1900.0 } else { 1500.0 }, 0.62)
+            s.struck(0.0, 698.5, [1.0, 1.5, 2.0, 2.76, 4.1], 0.30, 0.4, 0.055)
+            s.burst(Burst { at: 0.03, hz: 900.0, to: 300.0, glide: 0.3, q: 0.6, att: 0.05, tau: 0.30, g: 0.16 })
+            s.room(1.7, 1.7, 2600.0, 0.32)
+            s.press(1.6)
+        }
+        // A round off stone or steel. Some of them sing away.
+        31 => {
+            s.crack(0.0, 0.000055, 0.9)
+            s.burst(Burst { hz: 5200.0, q: 0.9, tau: 0.0035, g: 1.1 })
+            s.struck(0.0, s.near(1850.0, 0.15), STEEL, 0.026, 0.25, 0.22)
+            s.grains(Grains { at: 0.004, secs: 0.12, count: 12, lo: 2200.0, hi: 7600.0, tau: 0.001, long: 0.005, g: 0.18 })
+            s.thump(Thump { hz: 190.0, lift: 1.0, tau: 0.014, g: 0.5 })
+            if take % 2 == 1 { s.ricochet(0.010, s.near(3100.0, 0.14)) }
+            s.room(1.1, 0.40, 4600.0, 0.18)
+        }
+        // A round going past the ear.
+        32 => { s.crack(0.060, 0.000060, 0.55); s.whoosh(Whoosh { secs: 0.30, lo: 2600.0, hi: s.near(4300.0, 0.12), to: 420.0, peak: 0.22, q: 2.6, g: 0.85 }); s.whoosh(Whoosh { secs: 0.22, lo: 1200.0, hi: 1900.0, to: 240.0, peak: 0.28, q: 1.2, g: 0.35 }) }
+        // The chain lets go, and four hundred crystals notice.
+        33 => {
+            s.click(0.0, 1400.0, 1.0)
+            s.struck(0.0, 520.0, PLATE, 0.10, 0.25, 0.22)
+            s.thump(Thump { hz: 96.0, lift: 1.6, tau: 0.060, g: 0.9 })
+            for k in 0..4 { s.click(0.05 + k.to_f32() * 0.042, 2100.0 - k.to_f32() * 160.0, 0.34) }
+            s.grains(Grains { at: 0.01, secs: 0.85, count: 120, skew: 0.9, lo: 2300.0, hi: 8200.0, tau: 0.012, long: 0.090, g: 0.060, parts: 2, fade: -0.6 })
+            s.whoosh(Whoosh { at: 0.10, secs: 0.85, lo: 300.0, hi: 1300.0, to: 500.0, peak: 0.86, q: 0.9, g: 0.55 })
+            s.room(1.6, 1.2, 5600.0, 0.24)
+        }
+        34 => s.power()
+        // Brass on marble: three or four hops, each quicker than the last.
+        35 => {
+            let at: f32 = 0.0
+            let gap = s.near(0.105, 0.20)
+            let hz = s.near(3650.0, 0.10)
+            for k in 0..5 { s.struck(at, hz * (1.0 + 0.012 * k.to_f32()), [1.0, 1.58, 2.33, 3.1], 0.034, 0.35, 0.40 * std.f32.pow(0.62, k.to_f32())); s.burst(Burst { at, hz: 6200.0, q: 1.0, tau: 0.0012, g: 0.30 * std.f32.pow(0.6, k.to_f32()) }); at += gap; gap = gap * 0.70 }
+            s.room(0.9, 0.35, 6500.0, 0.16)
+        }
+        // Edge on edge: a bright scrape that rings.
+        36 => {
+            s.crack(0.0, 0.00005, 0.7)
+            s.burst(Burst { hz: 3200.0, to: 6800.0, glide: 0.035, q: 1.3, att: 0.0010, tau: 0.028, g: 0.95 })
+            s.struck(0.0, s.near(1240.0, 0.06), STEEL, 0.24, 0.24, 0.20)
+            s.struck(0.0007, s.near(1262.0, 0.06), STEEL, 0.17, 0.22, 0.15)
+            s.whoosh(Whoosh { secs: 0.16, lo: 1500.0, hi: 5200.0, to: 2600.0, peak: 0.15, q: 1.0, g: 0.36 })
+            s.thump(Thump { hz: 150.0, lift: 1.2, tau: 0.022, g: 0.5 })
+            s.room(1.2, 0.80, 6000.0, 0.20)
+        }
+        37 => { s.struck(0.0, 1396.9, [1.0, 2.0, 3.0], 0.016, 0.8, 0.5); s.burst(Burst { hz: 3800.0, q: 1.2, tau: 0.0015, g: 0.30 }); s.thump(Thump { hz: 220.0, lift: 0.4, tau: 0.008, g: 0.25 }) }
+        // Shoes on wet asphalt, carpet and boards, and in the pools.
+        38 => { s.step(1500.0, 0.55, 118.0, 0.8, 0.10); s.burst(Burst { at: 0.004, hz: 5200.0, q: 0.5, att: 0.006, tau: 0.030, g: 0.34 }); s.grains(Grains { at: 0.010, secs: 0.10, count: 7, lo: 1500.0, hi: 4200.0, tau: 0.003, long: 0.010, g: 0.10, parts: 1 }) }
+        39 => { s.step(520.0, 0.25, 96.0, 1.0, 0.0); s.burst(Burst { hz: 900.0, q: 0.6, att: 0.006, tau: 0.022, g: 0.28 }) }
+        40 => { s.step(1150.0, 0.55, 108.0, 1.0, 0.0); s.struck(0.0, s.near(205.0, 0.10), [1.0, 1.7, 2.6, 3.8], 0.020, 0.3, 0.42) }
+        41 => {
+            s.burst(Burst { hz: 900.0, to: 2100.0, glide: 0.04, q: 0.7, att: 0.006, tau: 0.045, g: 0.80 })
+            s.burst(Burst { at: 0.015, hz: 4800.0, q: 0.5, att: 0.020, tau: 0.070, g: 0.30 })
+            s.thump(Thump { hz: 120.0, lift: 0.9, att: 0.003, tau: 0.030, g: 0.6 })
+            // Bubbles close with a rising blip.
+            for _ in 0..9 { s.bubble(s.z.range(0.03, 0.26), s.z.range(420.0, 1500.0), 0.16) }
+            s.room(0.9, 0.40, 3200.0, 0.18)
+        }
+        // Counter: their weight, stopped dead and handed back. Steel, a gut punch, and a fifth on the brass.
+        42 => {
+            s.crack(0.0, 0.00006, 1.2)
+            s.burst(Burst { hz: 4600.0, q: 0.8, tau: 0.0060, g: 1.3 })
+            s.thump(Thump { hz: 58.0, lift: 3.0, drop: 0.018, tau: 0.140, drive: 2.2, g: 1.8 })
+            s.burst(Burst { hz: 700.0, to: 280.0, q: 1.0, tau: 0.028, g: 1.0 })
+            s.drive(1.8)
+            s.struck(0.0, s.near(932.0, 0.01), STEEL, 0.42, 0.26, 0.17)
+            s.struck(0.0005, 941.0, STEEL, 0.30, 0.24, 0.12)
+            s.brass(0.006, 0.50, [53.0, 60.0, 65.0], 2600.0, 0.42)
+            s.whoosh(Whoosh { at: 0.05, secs: 0.60, lo: 3000.0, hi: 1600.0, to: 220.0, peak: 0.06, q: 1.0, g: 0.20 })
+            s.room(1.6, 1.3, 4600.0, 0.30)
+            s.press(1.7)
+        }
+        // Low health.
+        43 => { s.thump(Thump { hz: 47.0, lift: 1.1, drop: 0.030, att: 0.006, tau: 0.070, drive: 1.7, g: 1.0 }); s.thump(Thump { at: 0.215, hz: 42.0, lift: 0.9, drop: 0.030, att: 0.006, tau: 0.085, drive: 1.7, g: 0.75 }); s.burst(Burst { pass: 0, hz: 210.0, att: 0.004, tau: 0.040, g: 0.25 }); s.burst(Burst { at: 0.215, pass: 0, hz: 180.0, att: 0.004, tau: 0.050, g: 0.20 }) }
+        // Fallen: the theme's first two notes, too low and too late.
+        44 => {
+            s.thump(Thump { hz: 36.7, lift: 2.6, drop: 0.060, tau: 0.700, drive: 2.0, g: 1.6 })
+            s.burst(Burst { pass: 0, hz: 1800.0, to: 140.0, glide: 0.16, tau: 0.260, g: 0.8 })
+            s.brass(0.06, 1.30, [36.0, 48.0, 55.0, 60.0], 900.0, 0.85)
+            s.brass(1.10, 2.20, [37.0, 49.0, 53.0, 56.0, 61.0], 620.0, 0.90)
+            s.whoosh(Whoosh { secs: 1.6, lo: 2600.0, hi: 1500.0, to: 90.0, peak: 0.04, q: 0.9, g: 0.26 })
+            s.room(2.0, 2.8, 1800.0, 0.40)
+        }
+        // Contract closed: the theme answered at last, in F major.
+        45 => {
+            for q in [(0.0_f32, 72.0_f32, 0.30_f32), (0.357, 73.0, 0.30), (0.714, 67.0, 0.42), (1.190, 69.0, 2.60)] { s.brass(q.0, q.2, [q.1 - 12.0, q.1], 3000.0, 0.55); s.bell(q.0, q.1 + 12.0, 0.6, 0.10) }
+            s.thump(Thump { hz: 43.65, lift: 2.6, tau: 0.32, drive: 2.0, g: 1.2 })
+            s.brass(0.0, 1.10, [41.0, 56.0, 60.0, 65.0], 1500.0, 0.50)
+            s.thump(Thump { at: 1.190, hz: 43.65, lift: 2.8, tau: 0.50, drive: 2.0, g: 1.4 })
+            s.brass(1.190, 3.20, [29.0, 41.0, 48.0, 57.0, 62.0, 67.0, 72.0], 2300.0, 0.95)
+            s.burst(Burst { at: 1.190, pass: 2, hz: 4800.0, tau: 0.60, g: 0.10 })
+            s.grains(Grains { at: 1.2, secs: 2.2, count: 34, skew: 1.2, lo: 2093.0, hi: 8372.0, tau: 0.05, long: 0.22, g: 0.018, parts: 1 })
+            s.room(2.0, 2.6, 4200.0, 0.32)
+        }
+        // They're coming: timpani and a low horn.
+        _ => {
+            for q in [(0.0_f32, 1.0_f32), (0.238, 0.55), (0.357, 0.75), (0.476, 1.2)] { s.thump(Thump { at: q.0, hz: 65.4, lift: 0.7, drop: 0.030, tau: 0.200, drive: 1.6, g: q.1 }); s.burst(Burst { at: q.0, hz: 420.0, q: 0.8, tau: 0.020, g: q.1 * 0.40 }) }
+            s.brass(0.476, 1.30, [36.0, 43.0, 48.0, 49.0], 1700.0, 0.95)
+            s.room(1.7, 1.7, 2200.0, 0.30)
+        }
+    }
+}
+/// Heel then toe.
+fn Take.step(mut s: Take, hz: f32, hard: f32, low: f32, weight: f32, ring: f32) {
+    s.burst(Burst { hz: s.near(hz, 0.14), to: hz * 0.6, glide: 0.006, q: 0.9, tau: s.near(0.0050, 0.2), g: 1.0 * hard })
+    s.thump(Thump { hz: s.near(low, 0.07), lift: 1.2, drop: 0.007, tau: 0.017, drive: 1.4, g: weight })
+    s.burst(Burst { at: s.near(0.034, 0.15), hz: hz * 1.5, q: 0.8, att: 0.001, tau: 0.0045, g: 0.36 * hard })
+    s.burst(Burst { at: 0.002, hz: 380.0, q: 0.8, tau: 0.014, g: 0.40 * weight })
+    if ring > 0.0 { s.struck(0.0, s.near(1180.0, 0.10), [1.0, 1.83, 2.71], 0.010, 0.4, 0.30 * ring); s.room(0.7, 0.20, 3600.0, 0.16) }
+}
+/// Spent lead spinning off, falling in pitch as it leaves.
+fn Take.ricochet(mut s: Take, at: f32, hz: f32) {
+    let a = frames(at)
+    let p = Osc {}
+    let q = Osc { p: 0.3 }
+    let e = fade(0.085)
+    for i in 0..fewer(frames(0.40), s.n - a) {
+        let t = i.to_f32() / SR
+        let d = hz * (0.42 + 0.58 * fall(t, 0.16)) * (1.0 + 0.012 * turn((t * 47.0) % 1.0)) / SR
+        s.o[a + i] += (p.sin(d) + 0.35 * q.sin(d * 1.503)) * e.next() * least(t * 160.0, 1.0) * 0.26
+    }
+}
+fn Take.bubble(mut s: Take, at: f32, hz: f32, g: f32) {
+    let a = frames(at)
+    let p = Osc {}
+    let e = fade(0.012)
+    for i in 0..fewer(frames(0.08), s.n - a) { let t = i.to_f32() / SR; s.o[a + i] += p.sin(hz * (1.0 + t * 9.0) / SR) * e.next() * least(t * 700.0, 1.0) * g }
+}
+/// The breaker, an overloaded speaker, the host's entrance: a relay, mains hum tearing, everything winding down.
+fn Take.power(mut s: Take) {
+    s.click(0.0, 1100.0, 1.0)
+    s.crack(0.0, 0.00018, 0.9)
+    s.thump(Thump { hz: 41.2, lift: 4.5, drop: 0.055, tau: 0.340, drive: 2.0, g: 1.5 })
+    let a = Osc {}
+    let b = Osc { p: 0.31 }
+    let f = svf(2400.0, 1.1)
+    let e = fade(0.30)
+    let m = frames(1.25)
+    let gate: f32 = 0.0
+    let want: f32 = 1.0
+    for i in 0..m {
+        let t = i.to_f32() / SR
+        // The arc stutters at first, then holds and sinks.
+        if i % 900 == 0 { want = if t > 0.30 || s.z.next() > -0.15 { 1.0 } else { 0.05 } }
+        gate += (want - gate) * 0.02
+        let hz = 103.8 * (0.32 + 0.68 * fall(t, 0.42))
+        if i % 16 == 0 { f.tune(260.0 + 3400.0 * fall(t, 0.20), 1.2) }
+        s.o[i] += soft(f.run(a.pulse(hz / SR, 0.18) * 0.9 + b.saw(hz * 1.007 / SR) * 0.6) * 1.5) * e.next() * gate * least(t * 400.0, 1.0) * 0.85
+    }
+    for _ in 0..30 { let u = s.z.range(0.0, 1.0); let at = u * u * 0.75; let hz = s.z.range(2400.0, 7600.0); s.burst(Burst { at, hz, q: 1.8, tau: s.z.range(0.0007, 0.004), g: 0.42 * (1.0 - u * 0.75) }) }
+    s.room(1.6, 1.4, 3400.0, 0.28)
+}
+
+/// Render take `take` of effect `id` into `out`. Take 0 is the one the old single-take export returns.
+pub fn sfx(id: u32, take: u32, mut out: [f32]) -> u32 {
+    let q = SPEC[id.to_u64()]
+    let n = fewer(frames(q.secs), out.len())
+    let s = Take { o: Vec.filled(n, 0.0), n, z: noise(id * 64 + take) }
+    s.build(id, take)
+    s.finish(q.peak)
+    for i in 0..n { out[i] = s.o[i] }
+    n.to_u32()
+}
+
+// ── spaces ──────────────────────────────────────────────────────────────────────────────────────────
+@derive(Copy)
+struct Space { secs: f32, first: f32, last: f32, echoes: u32, early: f32, low: f32, mid: f32, high: f32, swell: f32 }
+/// Impulse responses for the mixer: the street, the carpeted foyer, the marble hall.
+const SPACES: [Space; 3] = [
+    Space { secs: 2.60, first: 0.028, last: 0.420, echoes: 15, early: 1.30, low: 1.5, mid: 1.9, high: 0.70, swell: 0.120 }
+    Space { secs: 0.80, first: 0.005, last: 0.040, echoes: 14, early: 0.90, low: 0.70, mid: 0.50, high: 0.24, swell: 0.006 }
+    Space { secs: 2.40, first: 0.011, last: 0.095, echoes: 24, early: 0.95, low: 2.2, mid: 1.8, high: 0.85, swell: 0.022 }
+]
+pub fn room(id: u32, mut out: [f32]) -> u32 {
+    let q = SPACES[id.to_u64()]
+    let n = frames(q.secs)
+    for side in 0..2 {
+        let z = noise(9000 + id * 10 + side.to_u32())
+        let o: Vec<f32> = Vec.filled(n, 0.0)
+        // Diffuse tail: three bands of noise, each dying at its own speed.
+        let a = svf(420.0, 0.6)
+        let b = svf(3200.0, 0.6)
+        let c = svf(120.0, 0.6)
+        let el = fade(q.low / 6.9)
+        let em = fade(q.mid / 6.9)
+        let eh = fade(q.high / 6.9)
+        let s = frames(q.first)
+        for i in s..n {
+            let x = z.next()
+            let _ = a.run(x)
+            let _ = b.run(a.hi)
+            let _ = c.run(a.lo)
+            let up = 1.0 - fall((i - s).to_f32() / SR, q.swell)
+            o[i] = (c.hi * el.next() * 1.3 + b.lo * em.next() * 0.62 + b.hi * eh.next() * 0.36) * up
+        }
+        // First reflections, rounded off a little more the further they have come.
+        for k in 0..q.echoes {
+            let u = (k.to_f32() + z.range(0.1, 0.9)) / q.echoes.to_f32()
+            let at = frames(blend(q.first, q.last, u * u * 0.6 + u * 0.4))
+            let g = q.early * 3.2 * (1.0 - u * 0.72) * (if z.next() > 0.0 { 1.0 } else { -1.0 })
+            let w = 1 + (u * 7.0).to_u64()
+            for j in 0..w * 2 + 1 { if at + j < n { let v = 1.0 - (j.to_f32() - w.to_f32()).abs() / (w + 1).to_f32(); o[at + j] += g * v / (w + 1).to_f32() } }
+        }
+        let e: f32 = 0.0001
+        for i in 0..n { let t = (n - i).to_f32() / (n / 5).to_f32(); if t < 1.0 { o[i] = o[i] * t * t }; e += o[i] * o[i] }
+        // Unit energy: noise in, the same level of noise out.
+        let g = 1.0 / e.sqrt()
+        for i in 0..n { out[side * n + i] = o[i] * g }
+    }
+    n.to_u32()
+}

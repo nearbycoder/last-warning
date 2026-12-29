@@ -1,0 +1,661 @@
+/// Everything guests sit on, lean on and drink from. Upholstery is sculpted as distance fields and thinned;
+/// joinery is mouldings. Same footprints and heights as the colliders in game/worlds/world.blood.
+namespace lw_assets
+
+@derive(Copy)
+struct Plush { k: u32 }
+impl bloodshot.SdfField for Plush { fn dist(f: Plush, p: bloodshot.V3) -> f32 { plush(f.k, p) } }
+
+/// A loose cushion: fuller in the middle, pinched at the corners, with a dent where people sit.
+fn pillow(p: bloodshot.V3, h: bloodshot.V3, r: f32, puff: f32, dent: f32) -> f32 {
+    let u = sat(1.0 - (p.x / h.x) * (p.x / h.x))
+    let w = sat(1.0 - (p.z / h.z) * (p.z / h.z))
+    let y = p.y - (if p.y > 0.0 { 1.0 } else { -0.5 }) * puff * (u * w).sqrt()
+    let sit = dent * std.f32.exp(0.0 - (p.x * p.x + p.z * p.z) / (h.x * h.x * 0.30))
+    let crease = 0.0025 * (std.f32.atan2(p.x, p.z) * 11.0 + p.x * 30.0).sin() * ramp(0.4, 1.0, (p.x / h.x).abs() * (p.z / h.z).abs())
+    bloodshot.sdf_round_box(v(p.x, if p.y > 0.0 { y + sit } else { y }, p.z), v(h.x, h.y, h.z), r) + crease
+}
+fn plush(k: u32, p: bloodshot.V3) -> f32 {
+    match k {
+        // Tub chair: one wall of upholstery bent round the sitter, pleated on the inside.
+        0 => {
+            let q = v(p.x, 0.0, p.z - 0.06)
+            let ax = q.x.abs() - 0.338 + 0.24
+            let az = 0.0 - q.z - 0.370 + 0.24
+            let ring = v(fmax(ax, 0.0), 0.0, fmax(az, 0.0)).length() + fmin(fmax(ax, az), 0.0) - 0.24
+            let back = ramp(0.16, -0.24, p.z)
+            let top = 0.590 + 0.215 * back - 0.020 * (p.x / 0.3) * (p.x / 0.3) * back
+            let s = if p.z < 0.10 { std.f32.atan2(p.x, 0.10 - p.z) * 5.4 } else { (if p.x > 0.0 { 1.0 } else { -1.0 }) * (8.48 + (p.z - 0.10) * 17.0) }
+            let pleat = 1.0 - channel(s / 2.0 + 0.5, 1.0)
+            let thick = 0.062 + 0.018 * ramp(0.35, 0.62, p.y) * ramp(0.02, -0.02, ring)
+            let wall = ring.abs() - thick + (if ring < 0.0 { 0.020 * pleat * ramp(0.36, 0.42, p.y) } else { 0.0 }) * ramp(top + 0.01, top - 0.05, p.y)
+            smax(smax(smax(wall, p.y - top, 0.075), 0.20 - p.y, 0.012), p.z - 0.375, 0.05)
+        }
+        1 => pillow(p.sub(v(0.0, 0.385, 0.045)), v(0.262, 0.070, 0.315), 0.050, 0.030, 0.014)
+        // Stool: eight gores drawn in to one button.
+        2 => {
+            let r = v(p.x, 0.0, p.z).length()
+            let a = std.f32.atan2(p.x, p.z)
+            let fold = std.f32.pow((a * 4.0).sin().abs() + 0.0004, 0.45)
+            let y = 0.7600 - 0.018 * (1.0 - fold) * ramp(0.0, 0.05, r) * ramp(0.215, 0.12, r) + 0.014 * (1.0 - r * r / 0.036) - 0.022 * std.f32.exp(0.0 - r * r / 0.0005)
+            smax(smax(r - 0.192 - 0.004 * fold, p.y - y, 0.052), 0.688 - p.y, 0.010)
+        }
+        // One seat of a banquette, rolled over at the front.
+        3 => pillow(p.sub(v(0.0, 0.335, 0.055)), v(0.318, 0.090, 0.335), 0.060, 0.022, 0.016)
+        // Banquette end: a wing that sweeps down from the back and curls at the front.
+        4 => {
+            let o = poly([-0.40, 0.26, 0.330, 0.26, 0.352, 0.44, 0.330, 0.535, 0.250, 0.575, 0.12, 0.60, -0.02, 0.665, -0.12, 0.78, -0.18, 0.92, -0.24, 0.985, -0.40, 0.985], p.z, p.y) - 0.022
+            smax(o, (p.x - 0.938).abs() - 0.052 - 0.010 * ramp(0.06, 0.0, o.abs()), 0.046)
+        }
+        // Rolled head of the banquette back.
+        _ => {
+            let c = cone(v(p.x * 0.0, p.y, p.z), v(0.0, 0.965, -0.330), v(0.0, 0.945, -0.360), 0.058, 0.055)
+            smax(c + 0.004 * (1.0 - channel(p.x, 0.155)), p.x.abs() - 0.900, 0.02)
+        }
+    }
+}
+fn stuffed(k: u32, lo: bloodshot.V3, hi: bloodshot.V3, cell: f32, tris: u32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } { sculpt(Plush { k }, lo, hi, cell, tris, 70.0)? }
+
+/// Corded edge round a rectangle with rounded corners, in the XZ plane, lifted by `lift` in the middle of each side.
+fn welt(hx: f32, hz: f32, r: f32, y: f32, z0: f32, lift: f32, d: u32) -> bloodshot.Mesh3D {
+    let p: Vec<bloodshot.V3> = []
+    let n = few(d, 6, 3, 2)
+    for c in 0..4 {
+        let sx: f32 = if c == 0 || c == 3 { 1.0 } else { -1.0 }
+        let sz: f32 = if c < 2 { 1.0 } else { -1.0 }
+        for i in 0..n + 1 {
+            let a = (fl(c) + fl(i) / fl(n)) * std.f32.HALF_PI
+            p.push(v((hx - r) * sx + a.cos() * r, y, z0 + (hz - r) * sz + a.sin() * r))
+        }
+        // A point mid-side so the cord can rise with the cushion.
+        let ex: f32 = if c == 0 { 0.0 } else if c == 1 { 0.0 - hx } else if c == 2 { 0.0 } else { hx }
+        let ez: f32 = if c == 0 { hz } else if c == 1 { 0.0 } else if c == 2 { 0.0 - hz } else { 0.0 }
+        p.push(v(ex, y + lift, z0 + ez))
+    }
+    // Listed anticlockwise from above; walk it backwards so the tube faces out.
+    hose(p.view_of(), 0.0062, 0.0062, if d == 0 { 6 } else { 4 }, true)
+}
+fn cord_trim() -> Paint { of(K_SILK, tinted(ink(196, 176, 150, 0.5))) }
+
+// ── bottles and glasses ─────────────────────────────────────────────────────────────────────────────
+
+fn liquor(k: u64) -> Paint {
+    let c: [Paint; 8] = [
+        ink(18, 50, 24, 0.06), ink(150, 70, 14, 0.06), ink(24, 66, 124, 0.06), ink(172, 88, 20, 0.05)
+        ink(120, 8, 18, 0.06), ink(52, 104, 100, 0.05), ink(88, 34, 12, 0.07), ink(78, 104, 26, 0.06)
+    ]
+    of(K_GLASS, c[k % 8])
+}
+fn clear_glass() -> Paint { of(K_GLASS, ink(76, 88, 100, 0.05)) }
+/// One bottle of eight shapes, about 0.25 to 0.35 tall. `rich` adds label, foil and stopper detail.
+fn Model.bottle(mut m: Model, k: u64, xf: bloodshot.Transform3D, n: u32, rich: bool) {
+    let wet = liquor(k)
+    let dry = of(K_GLASS, Paint { r: wet.r * 0.45 + 0.030, g: wet.g * 0.45 + 0.034, b: wet.b * 0.45 + 0.036, ..wet })
+    let paper = ink(206, 190, 158, 0.62)
+    let ink_c = ink(24, 20, 22, 0.5)
+    match k % 8 {
+        0 => {
+            m.blown([pr(0.0, 0.0), pr(0.040, 0.0), pr(0.043, 0.006), pr(0.043, 0.150), pr(0.037, 0.190), pr(0.022, 0.232)], n, xf, wet, 0.05)
+            m.lathe([pr(0.0225, 0.226), pr(0.0170, 0.252), pr(0.0155, 0.270), pr(0.0155, 0.296), pr(0.0185, 0.299), pr(0.0185, 0.309), pr(0.0150, 0.314), pr(0.0, 0.322)], n, xf, gilt())
+            m.wrap(0.0438, 0.040, 0.118, -1.3, 1.3, if rich { 8 } else { 3 }, xf, ink(26, 22, 26, 0.4))
+            if rich { m.wrap(0.0442, 0.092, 0.110, -1.3, 1.3, 8, xf, gilt()); m.wrap(0.0442, 0.052, 0.082, -0.8, 0.8, 6, xf, paper); m.wrap(0.0240, 0.226, 0.236, -3.14, 3.14, 12, xf, ink(120, 12, 24, 0.4)) }
+        }
+        1 => {
+            m.blown([pr(0.0, 0.0), pr(0.046, 0.0), pr(0.050, 0.006), pr(0.050, 0.108)], n, xf, wet, 0.05)
+            m.blown([pr(0.050, 0.108), pr(0.050, 0.140), pr(0.044, 0.158), pr(0.020, 0.172), pr(0.0155, 0.182), pr(0.0155, 0.212), pr(0.018, 0.214)], n, xf, dry, 0.0)
+            m.lathe([pr(0.018, 0.212), pr(0.0215, 0.214), pr(0.0215, 0.236), pr(0.016, 0.240), pr(0.016, 0.249), pr(0.0, 0.252)], n, xf, of(K_WOOD, ink(70, 40, 22, 0.4)))
+            m.wrap(0.0508, 0.030, 0.110, -1.1, 1.1, if rich { 8 } else { 3 }, xf, paper)
+            if rich { m.wrap(0.0512, 0.084, 0.100, -1.1, 1.1, 8, xf, ink(110, 16, 22, 0.5)); m.wrap(0.0512, 0.044, 0.052, -0.7, 0.7, 5, xf, ink_c); m.wrap(0.0512, 0.058, 0.062, -0.8, 0.8, 5, xf, gilt()); m.wrap(0.0170, 0.176, 0.212, -3.14, 3.14, 10, xf, ink(110, 16, 22, 0.4)) }
+        }
+        2 => {
+            m.blown([pr(0.0, 0.0), pr(0.033, 0.0), pr(0.036, 0.008), pr(0.036, 0.150)], n, xf, wet, 0.05)
+            m.blown([pr(0.036, 0.150), pr(0.036, 0.205), pr(0.032, 0.224), pr(0.016, 0.236), pr(0.013, 0.244), pr(0.013, 0.270)], n, xf, dry, 0.0)
+            m.lathe([pr(0.013, 0.268), pr(0.0165, 0.268), pr(0.0165, 0.296), pr(0.0, 0.299)], n, xf, chrome())
+            m.wrap(0.0367, 0.055, 0.150, -0.9, 0.9, if rich { 6 } else { 2 }, xf, ink(190, 196, 204, 0.4))
+            if rich { m.wrap(0.0371, 0.120, 0.132, -0.9, 0.9, 6, xf, ink(20, 40, 90, 0.4)) }
+        }
+        3 => {
+            m.blown([pr(0.0, 0.0), pr(0.040, 0.0), pr(0.054, 0.012), pr(0.061, 0.040), pr(0.060, 0.070), pr(0.054, 0.090)], n, xf, wet, 0.05)
+            m.blown([pr(0.054, 0.090), pr(0.042, 0.112), pr(0.022, 0.134), pr(0.0150, 0.156), pr(0.0145, 0.190), pr(0.022, 0.196), pr(0.022, 0.202)], n, xf, dry, 0.0)
+            m.add_at(bloodshot.Mesh3D.octahedron(0.024), turn(xf, 0.4).compose(at(0.0, 0.224, 0.0)), of(K_MIRROR, alloy(210, 210, 220, 0.10)))
+            if rich { m.lathe([pr(0.0615, 0.050), pr(0.0628, 0.053), pr(0.0615, 0.057)], n, xf, gilt()) }
+        }
+        4 => {
+            m.blown([pr(0.0, 0.0), pr(0.036, 0.0), pr(0.040, 0.010), pr(0.043, 0.100), pr(0.036, 0.150), pr(0.022, 0.186)], n, xf, wet, 0.05)
+            m.blown([pr(0.022, 0.186), pr(0.0140, 0.220), pr(0.0118, 0.260), pr(0.0118, 0.312)], n, xf, dry, 0.0)
+            m.lathe([pr(0.0118, 0.308), pr(0.0165, 0.310), pr(0.0165, 0.326), pr(0.0110, 0.330), pr(0.0130, 0.342), pr(0.0, 0.350)], n, xf, gilt())
+            m.wrap(0.0434, 0.038, 0.096, -1.0, 1.0, if rich { 7 } else { 2 }, xf, ink(214, 176, 96, 0.4))
+            if rich { m.wrap(0.0440, 0.050, 0.084, -0.7, 0.7, 6, xf, ink(60, 8, 16, 0.5)) }
+        }
+        5 => {
+            let s = turn(xf, 0.7854)
+            m.blown([pr(0.0, 0.0), pr(0.048, 0.0), pr(0.052, 0.006), pr(0.052, 0.120)], 4, s, wet, 0.05)
+            m.blown([pr(0.052, 0.120), pr(0.052, 0.160), pr(0.046, 0.172), pr(0.018, 0.182)], 4, s, dry, 0.0)
+            m.lathe([pr(0.0150, 0.178), pr(0.0150, 0.206), pr(0.020, 0.208), pr(0.020, 0.232), pr(0.0, 0.236)], n, xf, ink(20, 18, 22, 0.3))
+            m.bx_at(v(0.050, 0.066, 0.0012), 0.0, xf.compose(at(0.0, 0.070, 0.0374)), ink(30, 40, 44, 0.4))
+            if rich { m.bx_at(v(0.034, 0.034, 0.0012), 0.0, xf.compose(at(0.0, 0.074, 0.0382)), gilt()) }
+        }
+        6 => {
+            m.blown([pr(0.0, 0.0), pr(0.042, 0.0), pr(0.047, 0.010), pr(0.052, 0.060), pr(0.048, 0.110)], n, xf, wet, 0.05)
+            m.blown([pr(0.048, 0.110), pr(0.038, 0.140), pr(0.020, 0.160), pr(0.0160, 0.176), pr(0.0160, 0.206)], n, xf, dry, 0.0)
+            m.lathe([pr(0.0160, 0.202), pr(0.0210, 0.204), pr(0.0210, 0.222), pr(0.0, 0.226)], n, xf, of(K_WAX, ink(150, 20, 22, 0.3)))
+            m.wrap(0.0528, 0.030, 0.088, -0.9, 0.9, if rich { 7 } else { 2 }, xf, ink(40, 30, 24, 0.5))
+            if rich { m.wrap(0.0533, 0.040, 0.078, -0.7, 0.7, 6, xf, ink(200, 160, 84, 0.5)) }
+        }
+        _ => {
+            m.blown([pr(0.0, 0.0), pr(0.040, 0.0), pr(0.044, 0.008), pr(0.036, 0.080), pr(0.043, 0.140)], n, xf, wet, 0.05)
+            m.blown([pr(0.043, 0.140), pr(0.041, 0.168), pr(0.024, 0.196), pr(0.0150, 0.216), pr(0.0142, 0.256)], n, xf, dry, 0.0)
+            m.lathe([pr(0.0142, 0.252), pr(0.0185, 0.254), pr(0.0185, 0.274), pr(0.0, 0.278)], n, xf, gilt())
+            m.wrap(0.0420, 0.100, 0.150, -1.0, 1.0, if rich { 6 } else { 2 }, xf, paper)
+        }
+    }
+}
+/// The same eight shapes for a crowded shelf, a tenth of the triangles, lit from behind by `carry`.
+fn Model.flask(mut m: Model, k: u64, xf: bloodshot.Transform3D, n: u32, carry: f32) {
+    //            body  belly  shoulder  neck    neck end  cap     top
+    let q: [[f32; 7]; 8] = [
+        [0.043, 0.150, 0.236, 0.0160, 0.296, 0.0185, 0.320], [0.050, 0.138, 0.172, 0.0155, 0.212, 0.0215, 0.250]
+        [0.036, 0.206, 0.236, 0.0130, 0.268, 0.0165, 0.298], [0.060, 0.062, 0.150, 0.0148, 0.196, 0.0240, 0.246]
+        [0.042, 0.110, 0.214, 0.0120, 0.310, 0.0165, 0.348], [0.051, 0.160, 0.180, 0.0150, 0.206, 0.0200, 0.234]
+        [0.051, 0.066, 0.164, 0.0160, 0.204, 0.0210, 0.224], [0.043, 0.142, 0.206, 0.0145, 0.254, 0.0185, 0.276]
+    ]
+    let c = q[k % 8]
+    let wet = liquor(k)
+    let sides = if k % 8 == 5 { 4 } else { n }
+    let mid = mixf(c[1], c[2], 0.42)
+    m.blown([pr(c[0] * 0.94, 0.0), pr(c[0], 0.008), pr(c[0], c[1]), pr(mixf(c[0], c[3], 0.36), mid), pr(c[3], c[2]), pr(c[3], c[4])], sides, if k % 8 == 5 { turn(xf, 0.7854) } else { xf }, wet, carry)
+    let cap: [Paint; 4] = [gilt(), ink(30, 20, 18, 0.4), chrome(), ink(110, 14, 22, 0.35)]
+    m.lathe([pr(c[5], c[4] - 0.003), pr(c[5], c[6] - 0.005), pr(0.0, c[6])], if n > 7 { 7 } else { 5 }, xf, cap[(k * 3 + 1) % 4])
+    let r = c[0] * (if k % 8 == 5 { 0.735 } else { 1.018 })
+    let paper: [Paint; 4] = [ink(28, 24, 28, 0.4), ink(196, 178, 142, 0.6), ink(170, 176, 184, 0.45), ink(188, 146, 70, 0.4)]
+    if k % 8 != 3 { m.wrap(r, c[1] * 0.24, c[1] * 0.80, -0.85, 0.85, 3, xf, paper[k % 4]) }
+}
+fn bottle_model(name: str, k: u64, d: u32) -> Model {
+    let m = tier(name, d)
+    m.bottle(k, id(), seg(d, 20), d < 2)
+    m
+}
+/// Stemware and tumblers: 0 coupe, 1 tumbler, 2 martini, 3 flute.
+fn Model.glassware(mut m: Model, k: u32, x: f32, y: f32, z: f32, drink: Paint, n: u32) {
+    let g = clear_glass()
+    let xf = at(x, y, z)
+    match k {
+        0 => {
+            m.blown([pr(0.0, 0.0), pr(0.032, 0.0), pr(0.031, 0.003), pr(0.006, 0.008), pr(0.0038, 0.020), pr(0.0038, 0.078), pr(0.012, 0.086), pr(0.036, 0.098), pr(0.048, 0.116), pr(0.050, 0.130), pr(0.047, 0.130), pr(0.045, 0.121)], n, xf, g, 0.0)
+            m.lathe([pr(0.0455, 0.1215), pr(0.0, 0.1225)], n, xf, drink)
+        }
+        1 => {
+            m.blown([pr(0.0, 0.0), pr(0.034, 0.0), pr(0.038, 0.004), pr(0.041, 0.082), pr(0.038, 0.082), pr(0.036, 0.052)], n, xf, g, 0.0)
+            m.lathe([pr(0.0365, 0.052), pr(0.0, 0.053)], n, xf, drink)
+            m.bx_at(v(0.026, 0.022, 0.026), 0.004, at(x + 0.008, y + 0.052, z - 0.004).yaw(0.5).pitch(0.3), of(K_GLASS, ink(170, 190, 200, 0.05)))
+        }
+        2 => {
+            m.blown([pr(0.0, 0.0), pr(0.034, 0.0), pr(0.033, 0.003), pr(0.006, 0.008), pr(0.0038, 0.020), pr(0.0038, 0.088), pr(0.056, 0.146), pr(0.053, 0.146), pr(0.046, 0.138)], n, xf, g, 0.0)
+            m.lathe([pr(0.0465, 0.1382), pr(0.0, 0.1392)], n, xf, drink)
+            m.tube(v(x - 0.045, y + 0.152, z), v(x + 0.030, y + 0.120, z + 0.010), 0.0016, 0.0016, 5, gilt())
+            m.add_at(bloodshot.Mesh3D.icosphere(0.008, 1), at(x - 0.004, y + 0.139, z + 0.005), ink(74, 92, 30, 0.3))
+        }
+        _ => {
+            m.blown([pr(0.0, 0.0), pr(0.028, 0.0), pr(0.027, 0.003), pr(0.005, 0.008), pr(0.0035, 0.018), pr(0.0035, 0.070), pr(0.014, 0.088), pr(0.022, 0.120), pr(0.023, 0.190), pr(0.021, 0.190), pr(0.0205, 0.172)], n, xf, g, 0.0)
+            m.lathe([pr(0.0208, 0.172), pr(0.0, 0.173)], n, xf, drink)
+        }
+    }
+}
+fn champagne() -> Paint { ember(ink(206, 136, 40, 0.06), 0.16) }
+fn whisky() -> Paint { ember(ink(170, 70, 12, 0.06), 0.16) }
+fn bitters() -> Paint { ember(ink(160, 14, 20, 0.06), 0.16) }
+
+fn Model.coaster(mut m: Model, x: f32, y: f32, z: f32, n: u32, p: Paint) {
+    m.lathe([pr(0.052, 0.0), pr(0.053, 0.003), pr(0.0, 0.0032)], n, at(x, y, z), p)
+    m.lathe([pr(0.049, 0.0030), pr(0.048, 0.0042), pr(0.044, 0.0042), pr(0.043, 0.0030)], n, at(x, y, z), gilt())
+}
+fn Model.ashtray(mut m: Model, x: f32, y: f32, z: f32, a: f32, d: u32) {
+    let xf = at(x, y, z).yaw(a)
+    m.lathe([pr(0.0, 0.0), pr(0.052, 0.0), pr(0.060, 0.008), pr(0.060, 0.026), pr(0.056, 0.030), pr(0.046, 0.029), pr(0.038, 0.012), pr(0.0, 0.010)], seg(d, 18), xf, of(K_GLASS, ink(48, 24, 14, 0.06)))
+    m.lathe([pr(0.034, 0.011), pr(0.020, 0.016), pr(0.0, 0.015)], seg(d, 9), xf, ink(96, 92, 90, 0.95))
+    if d < 2 {
+        let c = xf.compose(at(0.030, 0.034, 0.010).yaw(0.4))
+        m.add(moved(hose([v(-0.036, -0.006, 0.0), v(-0.006, 0.0, 0.0), v(0.048, 0.004, 0.0)], 0.0062, 0.0074, 7, false), c), of(K_LEAF, ink(74, 42, 24, 0.7)))
+        m.add(moved(hose([v(-0.043, -0.0074, 0.0), v(-0.036, -0.006, 0.0)], 0.0056, 0.0062, 7, false), c), ember(ink(255, 92, 30, 0.9), 0.8))
+        m.add(moved(hose([v(0.020, 0.0018, 0.0), v(0.027, 0.0024, 0.0)], 0.0077, 0.0078, 7, false), c), gilt())
+    }
+}
+/// Table lamp: turned foot, pleated shade lit from inside.
+fn Model.shade_lamp(mut m: Model, x: f32, y: f32, z: f32, s: f32, d: u32) {
+    let xf = at(x, y, z).scaled(s, s, s)
+    m.lathe([pr(0.0, 0.0), pr(0.052, 0.0), pr(0.054, 0.005), pr(0.048, 0.011), pr(0.030, 0.015), pr(0.026, 0.021), pr(0.012, 0.030), pr(0.0085, 0.044), pr(0.014, 0.054), pr(0.0155, 0.064), pr(0.011, 0.076), pr(0.007, 0.086), pr(0.006, 0.120), pr(0.0, 0.121)], seg(d, 18), xf, brass())
+    let pleats: u32 = if d == 0 { 22 } else { 12 }
+    let prof: Vec<bloodshot.Profile3D> = [pr(0.074, 0.100), pr(0.066, 0.140), pr(0.054, 0.180), pr(0.040, 0.212)]
+    let t = moved(bloodshot.mesh_lathe_fluted(prof, (pleats * 2).to_u64(), pleats, 0.045), xf)
+    m.add_with(t) { p, _ => ember(of(K_SILK, ink(255, 172, 86, 0.8)), 0.42 + 0.50 * ramp(0.10, 0.0, ((p.y - y) / s - 0.140).abs())) }
+    m.lathe([pr(0.073, 0.096), pr(0.078, 0.098), pr(0.078, 0.104), pr(0.073, 0.106)], seg(d, 26), xf, gilt())
+    m.lathe([pr(0.039, 0.208), pr(0.043, 0.210), pr(0.042, 0.216), pr(0.030, 0.218), pr(0.014, 0.219), pr(0.0, 0.219)], seg(d, 20), xf, ember(ink(255, 206, 140, 0.6), 0.85))
+    if d < 2 { m.lathe([pr(0.004, 0.217), pr(0.004, 0.224), pr(0.008, 0.230), pr(0.0, 0.238)], 8, xf, brass()) }
+}
+fn Model.napkin(mut m: Model, x: f32, y: f32, z: f32, a: f32, p: Paint) {
+    // Folded in a fan, one corner lifted.
+    let xf = at(x, y, z).yaw(a)
+    m.add_at(relief(0.115, 0.115, 5, 5) { q, r => 0.003 + 0.012 * fmax((q + r) * 9.0, 0.0) * fmax((q + r) * 9.0, 0.0) * 0.35 + 0.002 * (q * 120.0).sin() }, xf.compose(lying(0.0, 0.0, 0.0)), p)
+}
+
+// ── tables ──────────────────────────────────────────────────────────────────────────────────────────
+
+fn Model.pedestal(mut m: Model, d: u32) {
+    let n = seg(d, 30)
+    m.lathe([pr(0.0, 0.0), pr(0.246, 0.0), pr(0.252, 0.006), pr(0.252, 0.018), pr(0.244, 0.026), pr(0.214, 0.029), pr(0.210, 0.036), pr(0.176, 0.040), pr(0.172, 0.048), pr(0.120, 0.056), pr(0.080, 0.072), pr(0.060, 0.096), pr(0.054, 0.118)], n, id(), brass())
+    let f: Vec<bloodshot.Profile3D> = [pr(0.040, 0.116), pr(0.037, 0.36), pr(0.034, 0.604)]
+    m.add(bloodshot.mesh_lathe_fluted(f, if d == 0 { 48 } else if d == 1 { 24 } else { 8 }, if d == 2 { 0 } else { 12 }, 0.12), lacquer())
+    for y in [0.124f32, 0.590] { m.add_at(bloodshot.mesh_torus(0.043, 0.008, segs(d, 20), segs(d, 8)), at(0.0, y, 0.0), brass()) }
+    m.lathe([pr(0.036, 0.598), pr(0.052, 0.612), pr(0.058, 0.626), pr(0.110, 0.656), pr(0.190, 0.678), pr(0.300, 0.690), pr(0.404, 0.694)], n, id(), lacquer())
+}
+/// Lacquer top with a brass sunburst let into it, and drinks for three.
+fn round_table(d: u32) -> Model {
+    let m = tier("table", d)
+    let n = seg(d, 40)
+    m.pedestal(d)
+    m.lathe([pr(0.402, 0.692), pr(0.418, 0.694), pr(0.427, 0.700), pr(0.430, 0.708), pr(0.424, 0.713), pr(0.424, 0.717), pr(0.432, 0.721), pr(0.434, 0.728), pr(0.430, 0.735), pr(0.420, 0.738), pr(0.408, 0.7365)], n, id(), brass())
+    m.lathe([pr(0.410, 0.735), pr(0.0, 0.735)], n, id(), lacquer())
+    if d < 2 {
+        for i in 0..24 { let long = i % 2 == 0; m.ray(fl(i) * std.f32.TAU / 24.0, if long { 0.075 } else { 0.150 }, if long { 0.345 } else { 0.300 }, 0.0016, if long { 0.0085 } else { 0.0050 }, 0.0009, lying(0.0, 0.7350, 0.0), gilt()) }
+        for q in [0.360f32, 0.386] { m.lathe([pr(q, 0.7350), pr(q, 0.7360), pr(q - 0.006, 0.7360)], n, id(), gilt()) }
+        // Gallery rail on little turned posts.
+        let posts: u32 = if d == 0 { 10 } else { 8 }
+        for i in 0..posts { let a = i.to_f32() * std.f32.TAU / posts.to_f32(); m.lathe([pr(0.0050, 0.0), pr(0.0028, 0.006), pr(0.0044, 0.014), pr(0.0028, 0.022), pr(0.0, 0.026)], if d == 0 { 4 } else { 3 }, at(a.sin() * 0.416, 0.737, a.cos() * 0.416), brass()) }
+        m.add_at(bloodshot.mesh_torus(0.416, 0.0048, segs(d, 40), if d == 0 { 5 } else { 4 }), at(0.0, 0.764, 0.0), gilt())
+    }
+    m.shade_lamp(0.0, 0.7365, 0.0, 1.0, d)
+    let k = seg(d, 11)
+    let at_seat: [f32; 3] = [0.24, 2.34, 4.50]
+    for i in 0..3 {
+        let a = at_seat[i]
+        let x = a.sin() * 0.285
+        let z = a.cos() * 0.285
+        if d < 2 { m.coaster(x, 0.7365, z, seg(d, 16), ink(110, 14, 26, 0.6)) }
+        if d == 2 && i > 0 { continue }
+        m.glassware(if i == 1 { 1 } else { 0 }, x, 0.7405, z, if i == 1 { whisky() } else { champagne() }, k)
+    }
+    m.ashtray(-0.236, 0.7365, 0.142, 0.6, d)
+    if d < 2 { m.napkin(0.042, 0.7365, -0.292, 0.5, of(K_CLOTH, ink(188, 176, 160, 0.85))); m.bx_at(v(0.058, 0.012, 0.036), 0.002, at(-0.150, 0.7425, 0.238).yaw(0.5), ink(120, 16, 28, 0.4)); m.bx_at(v(0.060, 0.006, 0.0365), 0.0, at(-0.150, 0.7425, 0.238).yaw(0.5), gilt()) }
+    m
+}
+/// The other table: cloth to the knee, a card game left on it.
+fn cloth_table(d: u32) -> Model {
+    let m = tier("table_b", d)
+    m.pedestal(d)
+    let n: u64 = if d == 0 { 90 } else if d == 1 { 48 } else { 18 }
+    let rows: u64 = if d == 0 { 6 } else if d == 1 { 5 } else { 2 }
+    let rings: Vec<Vec<bloodshot.V3>> = []
+    for j in 0..rows + 1 {
+        let t = fl(rows - j) / fl(rows)
+        let ring: Vec<bloodshot.V3> = []
+        for i in 0..n {
+            let a = fl(i) * std.f32.TAU / fl(n)
+            // Folds gather at the table edge and open towards the hem.
+            let w = (a * 9.0 + 0.7 * (a * 2.0).sin()).sin()
+            let w2 = (a * 17.0 + 1.3).sin()
+            let r = 0.428 + t * (0.022 + 0.036 * w + 0.010 * w2) + 0.010 * (t * 3.14).sin()
+            ring.push(v(a.cos() * r, 0.730 - t * (0.270 + 0.012 * (a * 4.0).cos()), 0.0 - a.sin() * r))
+        }
+        rings.push(move ring)
+    }
+    let wine = of(K_VELVET, ink(116, 14, 30, 0.8))
+    m.add_with(bloodshot.mesh_loft(rings.view_of(), bloodshot.LoftSpec {})) { p, _ => if p.y < 0.497 { of(K_SILK, ink(204, 156, 76, 0.45)) } else { wine } }
+    m.lathe([pr(0.428, 0.728), pr(0.424, 0.735), pr(0.412, 0.7385), pr(0.0, 0.7385)], seg(d, 48), id(), wine)
+    m.lathe([pr(0.330, 0.7390), pr(0.327, 0.7405), pr(0.0, 0.7405)], seg(d, 48), id(), of(K_SILK, ink(112, 92, 66, 0.6)))
+    if d < 2 { for q in [0.318f32, 0.150] { m.lathe([pr(q, 0.7402), pr(q, 0.7412), pr(q - 0.008, 0.7412)], seg(d, 48), id(), of(K_SILK, ink(110, 74, 32, 0.5))) } }
+    m.shade_lamp(0.0, 0.7405, 0.0, 0.92, d)
+    let k = seg(d, 11)
+    m.glassware(2, 0.060, 0.7405, 0.270, bitters(), k)
+    if d < 2 {
+        m.glassware(1, 0.215, 0.7405, -0.150, whisky(), k)
+        m.glassware(0, -0.285, 0.7405, -0.050, champagne(), k)
+        // Two hands of cards and what was riding on them.
+        for h in 0..2 { for i in 0..5 {
+            let s: f32 = if h == 0 { 1.0 } else { -1.0 }
+            let a = (fl(i) - 2.0) * 0.20
+            let q = at(-0.150 * s - 0.030, 0.7412 + fl(i) * 0.0007, 0.200 * s).yaw(if h == 0 { a - 0.6 } else { a + 2.6 })
+            m.bx_at(v(0.042, 0.0010, 0.062), 0.0, q, if h == 0 { ink(196, 188, 176, 0.5) } else { ink(130, 18, 30, 0.45) })
+            if h == 0 { m.bx_at(v(0.011, 0.0012, 0.011), 0.0, q.compose(at(0.0, 0.0003, 0.012).yaw(0.785)), if i % 2 == 0 { ink(170, 14, 24, 0.5) } else { ink(16, 14, 18, 0.5) }) }
+        } }
+        let chip: [Paint; 3] = [ink(150, 18, 30, 0.35), ink(24, 60, 120, 0.35), ink(196, 160, 84, 0.35)]
+        for i in 0..7 { let q = fl(i); m.lathe([pr(0.0, 0.0), pr(0.0185, 0.0), pr(0.0195, 0.0015), pr(0.0185, 0.0068), pr(0.0, 0.0068)], seg(d, 12), at(0.055 + 0.044 * (q * 2.4).sin() * (q * 0.2 + 0.2), 0.7410 + (if i > 3 { 0.007 } else { 0.0 }), -0.215 + 0.040 * (q * 2.4).cos() * (q * 0.2 + 0.2)), chip[i % 3]) }
+    }
+    m
+}
+/// Coffee table: black stone in a stepped brass frame over a mirror shelf.
+fn low_table(d: u32) -> Model {
+    let m = tier("table_low", d)
+    m.bx(v(0.0, 0.4085, 0.0), v(1.058, 0.028, 0.578), if d == 2 { 0.0 } else { 0.004 }, nero())
+    m.casing_frame(1.110, 0.632, [0.006, -0.030, 0.0, -0.022, 0.0, -0.008, 0.004, -0.002, 0.012, 0.002, 0.020, 0.002, 0.024, -0.004], lying(0.0, 0.4215, 0.0), brass())
+    m.casing_frame(1.080, 0.600, [0.0, -0.036, 0.0, 0.0, 0.05, 0.0], lying(0.0, 0.392, 0.0), lacquer())
+    for sx in 0..2 { for sz in 0..2 {
+        let x: f32 = if sx == 0 { -0.480 } else { 0.480 }
+        let z: f32 = if sz == 0 { -0.240 } else { 0.240 }
+        let ox: f32 = if sx == 0 { 1.0 } else { -1.0 }
+        let oz: f32 = if sz == 0 { 1.0 } else { -1.0 }
+        // Three shafts of different length: a skyscraper upside down.
+        m.bx(v(x, 0.186, z), v(0.040, 0.372, 0.040), if d == 2 { 0.0 } else { 0.004 }, brass())
+        if d < 2 {
+            m.bx(v(x + ox * 0.034, 0.245, z), v(0.030, 0.250, 0.030), 0.003, lacquer())
+            m.bx(v(x, 0.245, z + oz * 0.034), v(0.030, 0.250, 0.030), 0.003, lacquer())
+            m.bx(v(x + ox * 0.062, 0.300, z), v(0.026, 0.140, 0.024), 0.003, brass())
+            m.bx(v(x, 0.300, z + oz * 0.062), v(0.024, 0.140, 0.026), 0.003, brass())
+            m.bx(v(x, 0.008, z), v(0.052, 0.016, 0.052), 0.004, brass())
+        }
+    } }
+    m.bx(v(0.0, 0.112, 0.0), v(0.940, 0.012, 0.460), 0.0, of(K_MIRROR, alloy(150, 150, 164, 0.10)))
+    if d < 2 {
+        m.casing_frame(0.955, 0.475, [0.0, -0.010, 0.0, 0.008, 0.008, 0.010, 0.012, 0.007], lying(0.0, 0.112, 0.0), brass())
+        // Inlay lines in the top.
+        m.casing_frame(0.940, 0.460, [0.0, 0.0, 0.0, 0.0008, 0.005, 0.0008], lying(0.0, 0.4225, 0.0), gilt())
+        for s in 0..2 { for i in 0..5 { let a = (fl(i) - 2.0) * 0.32 + (if s == 0 { 1.5708 } else { -1.5708 }); m.ray(a, 0.020, 0.105 - 0.014 * (fl(i) - 2.0).abs(), 0.0012, 0.0050, 0.0008, lying(if s == 0 { -0.462 } else { 0.462 }, 0.4225, 0.0), gilt()) } }
+        // A magazine, matches and the end of an evening.
+        m.bx_at(v(0.205, 0.008, 0.275), 0.0015, at(-0.330, 0.4268, 0.040).yaw(0.30), ink(26, 22, 28, 0.32))
+        m.bx_at(v(0.150, 0.0008, 0.120), 0.0, at(-0.330, 0.4312, 0.020).yaw(0.30), ink(150, 20, 34, 0.32))
+        m.bx_at(v(0.110, 0.0008, 0.020), 0.0, at(-0.312, 0.4312, 0.130).yaw(0.30), gilt())
+        m.bx_at(v(0.196, 0.007, 0.268), 0.0015, at(-0.322, 0.4195 + 0.0185, 0.034).yaw(-0.06), ink(170, 156, 132, 0.5))
+        m.bx_at(v(0.200, 0.0010, 0.110), 0.0, at(-0.322, 0.4420, 0.070).yaw(-0.06), ink(24, 46, 84, 0.4))
+        m.bx_at(v(0.050, 0.013, 0.036), 0.002, at(0.050, 0.4290, -0.150).yaw(0.8), ink(130, 20, 26, 0.5))
+        m.glassware(0, 0.120, 0.4225, 0.170, champagne(), seg(d, 13))
+        m.coaster(0.395, 0.4225, 0.130, seg(d, 16), ink(24, 22, 28, 0.4))
+        m.glassware(1, 0.395, 0.4260, 0.130, whisky(), seg(d, 13))
+        m.ashtray(0.350, 0.4225, -0.150, 2.2, d)
+    }
+    m
+}
+
+// ── seats ───────────────────────────────────────────────────────────────────────────────────────────
+
+fn stool(d: u32) -> Model needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let m = tier("stool", d)
+    let n = seg(d, 24)
+    m.lathe([pr(0.0, 0.0), pr(0.196, 0.0), pr(0.201, 0.005), pr(0.201, 0.014), pr(0.194, 0.020), pr(0.172, 0.022), pr(0.168, 0.029), pr(0.110, 0.037), pr(0.062, 0.052), pr(0.042, 0.074), pr(0.036, 0.098), pr(0.042, 0.104), pr(0.042, 0.112), pr(0.026, 0.120)], n, id(), brass())
+    m.tube(v(0.0, 0.110, 0.0), v(0.0, 0.640, 0.0), 0.023, 0.021, segs(d, 14), silver())
+    m.lathe([pr(0.022, 0.560), pr(0.032, 0.570), pr(0.032, 0.584), pr(0.028, 0.590), pr(0.028, 0.612), pr(0.060, 0.640), pr(0.130, 0.660), pr(0.182, 0.664)], n, id(), brass())
+    // Footrest: ring, three spokes, a clamp.
+    m.add_at(bloodshot.mesh_torus(0.152, 0.0105, segs(d, 28), segs(d, 8)), at(0.0, 0.270, 0.0), brass())
+    if d < 2 {
+        for i in 0..3 { let a = fl(i) * 2.0944 + 0.5; m.add(hose(curve([v(a.sin() * 0.020, 0.262, a.cos() * 0.020), v(a.sin() * 0.080, 0.250, a.cos() * 0.080), v(a.sin() * 0.150, 0.270, a.cos() * 0.150)], 3).view_of(), 0.0075, 0.0060, 6, false), brass()) }
+        m.lathe([pr(0.022, 0.236), pr(0.034, 0.242), pr(0.034, 0.282), pr(0.028, 0.290), pr(0.022, 0.292)], seg(d, 16), id(), brass())
+    }
+    m.lathe([pr(0.170, 0.660), pr(0.196, 0.664), pr(0.200, 0.670), pr(0.200, 0.684), pr(0.196, 0.690), pr(0.180, 0.692)], n, id(), brass())
+    m.add(stuffed(2, v(-0.22, 0.67, -0.22), v(0.22, 0.80, 0.22), 0.008, if d == 0 { 900 } else if d == 1 { 380 } else { 90 })?, velvet())
+    if d < 2 {
+        m.stud(0.014, 0.008, seg(d, 10), at(0.0, 0.750, 0.0), velvet())
+        let k: u32 = if d == 0 { 26 } else { 0 }
+        for i in 0..k { let a = i.to_f32() * std.f32.TAU / k.to_f32(); m.stud(0.0055, 0.0035, 5, along(v(a.sin() * 0.1995, 0.677, a.cos() * 0.1995), v(a.sin(), 0.0, a.cos())), gilt()) }
+    }
+    m
+}
+fn Model.turned_leg(mut m: Model, x: f32, z: f32, h: f32, d: u32) {
+    m.lathe([pr(0.0, 0.0), pr(0.012, 0.0), pr(0.015, 0.006), pr(0.016, 0.030), pr(0.018, 0.034)], seg(d, 12), at(x, 0.0, z), brass())
+    m.lathe([pr(0.017, 0.032), pr(0.021, h * 0.55), pr(0.026, h * 0.72), pr(0.020, h * 0.78), pr(0.029, h * 0.88), pr(0.030, h)], seg(d, 12), at(x, 0.0, z), ebony())
+}
+fn armchair(d: u32) -> Model needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let m = tier("armchair", d)
+    m.add(stuffed(0, v(-0.45, 0.18, -0.43), v(0.45, 0.86, 0.42), 0.0115, if d == 0 { 3000 } else if d == 1 { 1100 } else { 300 })?, velvet())
+    m.add(stuffed(1, v(-0.30, 0.27, -0.31), v(0.30, 0.52, 0.40), 0.012, if d == 0 { 700 } else if d == 1 { 280 } else { 70 })?, velvet())
+    // Show-wood base with a brass line.
+    let r = 0.0
+    m.mold([0.372, 0.110, 0.386, 0.118, 0.386, 0.186, 0.378, 0.198, 0.366, 0.200], -0.400, 0.400, id(), burl())
+    m.bx(v(0.0, 0.158, -0.010), v(0.800, 0.086, 0.770), r, burl())
+    m.bx(v(0.0, 0.1985, -0.004), v(0.812, 0.010, 0.784), 0.003, brass())
+    // Upholstered rail under the cushion.
+    m.bx(v(0.0, 0.252, 0.325), v(0.600, 0.104, 0.070), if d == 0 { 0.018 } else { 0.0 }, velvet())
+    for sx in 0..2 { for sz in 0..2 { m.turned_leg(if sx == 0 { -0.350 } else { 0.350 }, if sz == 0 { -0.330 } else { 0.330 }, 0.116, d) } }
+    if d < 2 {
+        m.add(welt(0.262, 0.318, 0.060, 0.446, 0.045, 0.010, d), cord_trim())
+        m.add(welt(0.262, 0.318, 0.060, 0.322, 0.045, 0.0, d), cord_trim())
+        for s in 0..2 {
+            // Arm fronts: a polished cartouche inside a corded edge.
+            let x: f32 = if s == 0 { -0.338 } else { 0.338 }
+            let arc: Vec<bloodshot.V3> = [v(x - 0.052, 0.205, 0.372), v(x - 0.056, 0.40, 0.374)]
+            for i in 0..9 { let a = 3.1416 - fl(i) * 0.3927; arc.push(v(x + a.cos() * 0.056, 0.520 + a.sin() * 0.052, 0.374)) }
+            arc.push(v(x + 0.056, 0.40, 0.374)); arc.push(v(x + 0.052, 0.205, 0.372))
+            m.hose(arc.view_of(), 0.0058, if d == 0 { 6 } else { 4 }, cord_trim())
+            m.plate([x - 0.030, 0.226, x + 0.030, 0.226, x + 0.034, 0.500, x + 0.024, 0.526, x, 0.538, x - 0.024, 0.526, x - 0.034, 0.500], 0.014, 0.008, at(0.0, 0.0, 0.370), burl())
+            for i in 0..3 { m.bx(v(x + (fl(i) - 1.0) * 0.013, 0.370, 0.384), v(0.0040, 0.230, 0.004), 0.0, gilt()) }
+            m.stud(0.011, 0.007, seg(d, 12), facing(x, 0.508, 0.383), gilt())
+        }
+        // Buttons down the pleats of the back.
+        for i in 0..5 { let a = (fl(i) - 2.0) * 0.37; m.stud(0.0100, 0.006, seg(d, 9), along(v(a.sin() * 0.232, 0.640, 0.075 - a.cos() * 0.292), v(0.0 - a.sin(), 0.15, a.cos())), cord_trim()) }
+    }
+    m
+}
+/// Two-metre banquette: buttoned back, three loose seats, swept ends.
+fn booth(d: u32) -> Model needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let m = tier("booth", d)
+    // Plinth.
+    m.bx(v(0.0, 0.040, 0.010), v(1.900, 0.080, 0.660), 0.0, ink(12, 11, 14, 0.6))
+    m.mold([0.352, 0.076, 0.366, 0.080, 0.366, 0.104, 0.356, 0.112, 0.356, 0.214, 0.364, 0.222, 0.364, 0.236, 0.350, 0.244, 0.0, 0.244], -0.985, 0.985, id(), burl())
+    m.bx(v(0.0, 0.0915, 0.3665), v(1.970, 0.010, 0.004), 0.0, brass())
+    m.bx(v(0.0, 0.2285, 0.3655), v(1.970, 0.007, 0.004), 0.0, brass())
+    if d == 0 { for i in 0..3 { m.casing_frame(0.560, 0.066, [0.0, 0.0, 0.0, 0.005, 0.004, 0.007, 0.010, 0.002], at(fl(i) * 0.655 - 0.655, 0.163, 0.356), ebony()) } }
+    let seat = stuffed(3, v(-0.36, 0.21, -0.32), v(0.36, 0.47, 0.43), 0.013, if d == 0 { 400 } else if d == 1 { 220 } else { 60 })?
+    for i in 0..3 {
+        let x = (fl(i) - 1.0) * 0.614
+        m.add_at(seat, at(x, 0.0, 0.0).scaled(0.955, 1.0, 1.0), velvet())
+        if d == 0 { m.add_at(welt(0.304, 0.338, 0.060, 0.408, 0.055, 0.008, 1), at(x, 0.0, 0.0), cord_trim()) }
+        else if d == 1 { m.hose([v(x - 0.27, 0.408, 0.388), v(x, 0.416, 0.393), v(x + 0.27, 0.408, 0.388)], 0.0062, 4, cord_trim()) }
+    }
+    // Buttoned back.
+    let px: f32 = 0.155
+    let py: f32 = 0.150
+    let lean = at(0.0, 0.690, -0.300).pitch(-0.09)
+    if d < 2 {
+        let nx: u64 = if d == 0 { 44 } else { 24 }
+        let ny: u64 = if d == 0 { 14 } else { 7 }
+        m.add_at(relief(1.86, 0.525, nx, ny) { x, y => 0.052 * tufted(x, y, px, py) + 0.012 }, lean, velvet())
+        for j in 0..3 { for i in 0..13 {
+            let a = i.to_i32() - 6
+            let b = j.to_i32() - 1
+            if (a + b) % 2 != 0 { continue }
+            m.stud(0.0125, 0.008, if d == 0 { 8 } else { 5 }, lean.compose(facing(a.to_f32() * px, b.to_f32() * py, 0.014)), if d == 0 { velvet() } else { velvet() })
+        } }
+    } else { m.bx_at(v(1.86, 0.52, 0.05), 0.0, lean.compose(at(0.0, 0.0, 0.02)), velvet()) }
+    if d < 2 { m.add(stuffed(5, v(-0.92, 0.88, -0.44), v(0.92, 1.05, -0.25), 0.0125, if d == 0 { 480 } else { 240 })?, velvet()) }
+    // Swept ends with a row of nails along the edge.
+    let wing = stuffed(4, v(0.86, 0.22, -0.44), v(1.01, 1.03, 0.40), 0.0125, if d == 0 { 520 } else if d == 1 { 210 } else { 60 })?
+    m.add(wing.clone(), velvet())
+    m.add_at(wing, at(-1.876, 0.0, 0.0), velvet())
+    if d < 2 {
+        let path = curve([v(0.0, 0.270, 0.352), v(0.0, 0.440, 0.374), v(0.0, 0.548, 0.342), v(0.0, 0.600, 0.250), v(0.0, 0.626, 0.120), v(0.0, 0.700, -0.030), v(0.0, 0.820, -0.110), v(0.0, 0.950, -0.170), v(0.0, 1.008, -0.250)], if d == 0 { 4 } else { 1 })
+        for s in 0..2 { let x: f32 = if s == 0 { 0.938 } else { -0.938 }; for q in path { m.stud(0.0075, 0.0050, 5, along(v(x, q.y - 0.002, q.z + 0.002), v(0.0, 0.62, 0.78)), gilt()) } }
+    }
+    // Back: framed walnut, because half the room sees this side.
+    m.bx(v(0.0, 0.525, -0.405), v(1.976, 0.970, 0.034), 0.0, walnut())
+    m.mold([-0.348, 1.008, -0.340, 1.016, -0.340, 1.030, -0.352, 1.038, -0.410, 1.038, -0.424, 1.032, -0.428, 1.020, -0.422, 1.008], -0.990, 0.990, id(), burl())
+    m.bx(v(0.0, 1.0415, -0.383), v(1.980, 0.009, 0.024), 0.003, brass())
+    if d < 2 {
+        for i in 0..3 {
+            let f = at((fl(i) - 1.0) * 0.640, 0.560, -0.422).yaw(3.1416)
+            m.casing_frame(0.590, 0.740, [0.0, 0.0, 0.0, 0.012, 0.008, 0.016, 0.018, 0.012, 0.026, 0.003], f, burl())
+            m.casing_frame(0.500, 0.650, [0.0, 0.0, 0.0, 0.004, 0.007, 0.004, 0.007, 0.0], f, gilt())
+        }
+        m.mold([0.0, 0.0, 0.014, 0.006, 0.014, 0.090, 0.0, 0.104], -0.988, 0.988, at(0.0, 0.0, -0.422).yaw(3.1416), ebony())
+    }
+    m
+}
+
+// ── the bar ─────────────────────────────────────────────────────────────────────────────────────────
+
+fn bar_unit(d: u32) -> Model {
+    let m = tier("bar", d)
+    m.bx(v(0.0, 0.530, -0.030), v(2.0, 1.000, 0.500), 0.0, ebony())
+    // Plinth and the brass kick plate.
+    m.mold([0.250, 0.0, 0.272, 0.0, 0.272, 0.092, 0.262, 0.104, 0.262, 0.118, 0.246, 0.130, 0.220, 0.136], -1.0, 1.0, id(), ebony())
+    m.bx(v(0.0, 0.046, 0.2735), v(2.0, 0.074, 0.005), 0.0, bronze())
+    // Reeded bays between pilasters.
+    for b in 0..2 {
+        let x = fl(b) - 0.5
+        if d < 2 {
+            let q: Vec<f32> = []
+            let reeds: u64 = 13
+            let steps: u64 = if d == 0 { 5 } else { 3 }
+            for i in 0..reeds { for s in 0..steps + 1 { let a = fl(s) / fl(steps) * 3.1416; q.push(0.004 + 0.021 * a.sin()); q.push((fl(i) + 0.5 - a.cos() * 0.47) * 0.058 - 0.377) } }
+            // The outline runs up Y; laid on its side it becomes reeds.
+            m.add_at(molding(q.view_of(), -0.345, 0.345), rolled(at(x, 0.545, 0.220), -std.f32.HALF_PI), burl())
+        }
+        m.casing_frame(0.850, 0.800, [0.0, 0.0, 0.0, 0.034, 0.006, 0.040, 0.016, 0.040, 0.022, 0.032, 0.034, 0.028, 0.040, 0.010], at(x, 0.545, 0.218), walnut())
+        m.casing_frame(0.776, 0.726, [0.0, 0.020, 0.0, 0.034, 0.007, 0.034, 0.007, 0.012], at(x, 0.545, 0.218), gilt())
+    }
+    let scroll: [f32; 34] = [0.262, 0.640, 0.276, 0.646, 0.286, 0.664, 0.282, 0.684, 0.276, 0.700, 0.280, 0.740, 0.296, 0.790, 0.322, 0.832, 0.348, 0.864, 0.366, 0.890, 0.376, 0.918, 0.376, 0.944, 0.366, 0.962, 0.352, 0.968, 0.352, 0.976, 0.384, 0.980, 0.384, 1.016]
+    for i in 0..3 {
+        // Halves at each end so the units join on a whole pilaster.
+        let x = fl(i) - 1.0
+        let l: f32 = if i == 0 { 0.0 } else { -0.062 }
+        let r: f32 = if i == 2 { 0.0 } else { 0.062 }
+        m.bx(v(x + (l + r) * 0.5, 0.560, 0.236), v(r - l, 0.880, 0.056), 0.0, walnut())
+        if d == 2 { continue }
+        m.console(scroll, x + l * 0.72, x + r * 0.72, 0.230, id(), burl())
+        m.mold([0.262, 0.130, 0.280, 0.136, 0.280, 0.176, 0.266, 0.190], x + l, x + r, id(), burl())
+        for k in 0..3 { let w = (fl(k) - 1.0) * 0.026; if (i == 0 && k == 0) || (i == 2 && k == 2) { continue }; m.bx(v(x + w + (if i == 0 && k == 1 { 0.005 } else if i == 2 && k == 1 { -0.005 } else { 0.0 }), 0.410, 0.266), v(if k == 1 && i != 1 { 0.010 } else { 0.011 }, 0.430, 0.010), 0.0, gilt()) }
+        if i == 1 { m.stud(0.024, 0.012, seg(d, 14), facing(0.0, 0.668, 0.281), gilt()) }
+    }
+    // Counter: stone slab, rounded nose, brass under it, light under that.
+    m.bx(v(0.0, 1.020, 0.300), v(2.0, 0.010, 0.024), 0.0, glow(255, 170, 90))
+    m.mold([0.240, 1.028, 0.386, 1.028, 0.394, 1.034, 0.394, 1.044, 0.386, 1.050], -1.0, 1.0, id(), brass())
+    m.mold([0.380, 1.048, 0.402, 1.050, 0.413, 1.060, 0.416, 1.075, 0.412, 1.090, 0.400, 1.099, 0.384, 1.102, -0.340, 1.102, -0.352, 1.096, -0.356, 1.080, -0.350, 1.050, -0.280, 1.048], -1.0, 1.0, id(), nero())
+    if d < 2 {
+        m.bx(v(0.0, 1.1022, 0.330), v(2.0, 0.0012, 0.006), 0.0, gilt())
+        m.bx(v(0.0, 1.1022, 0.312), v(2.0, 0.0012, 0.003), 0.0, gilt())
+        // Drip rail on the working side: a brass trough with a slotted grille.
+        m.mold([-0.300, 1.100, -0.216, 1.100, -0.214, 1.108, -0.222, 1.112, -0.230, 1.106, -0.288, 1.106, -0.296, 1.112, -0.304, 1.108, -0.304, 1.100], -1.0, 1.0, id(), brass())
+        let slots: u64 = if d == 0 { 40 } else { 20 }
+        for i in 0..slots { m.bx(v((fl(i) + 0.5) * 2.0 / fl(slots) - 1.0, 1.1075, -0.259), v(1.0 / fl(slots), 0.002, 0.052), 0.0, iron()) }
+    }
+    for s in 0..2 {
+        // Finished ends, hidden wherever another unit butts up.
+        let e = at(if s == 0 { 1.0 } else { -1.0 }, 0.560, -0.030).yaw(if s == 0 { std.f32.HALF_PI } else { -std.f32.HALF_PI })
+        m.casing_frame(0.470, 0.840, [0.0, 0.0, 0.0, 0.010, 0.008, 0.014, 0.020, 0.010, 0.030, 0.002], e, burl())
+        if d < 2 { m.casing_frame(0.370, 0.740, [0.0, 0.0, 0.0, 0.005, 0.006, 0.005, 0.006, 0.0], e, gilt()) }
+    }
+    // Foot rail.
+    m.tube(v(-1.0, 0.205, 0.402), v(1.0, 0.205, 0.402), 0.0190, 0.0190, segs(d, 12), brass())
+    if d < 2 {
+        for i in 0..2 {
+            let x = fl(i) - 0.5
+            m.add(hose(curve([v(x, 0.110, 0.262), v(x, 0.122, 0.330), v(x, 0.160, 0.386), v(x, 0.200, 0.402)], 3).view_of(), 0.013, 0.010, segs(d, 8), false), brass())
+            m.add_at(bloodshot.mesh_torus(0.0215, 0.0065, segs(d, 14), 6), at(x, 0.205, 0.402).compose(bloodshot.transform_axis_angle(v(0.0, 0.0, 1.0), std.f32.HALF_PI)), brass())
+            m.stud(0.028, 0.008, seg(d, 12), facing(x, 0.110, 0.258), brass())
+        }
+        // Staff side: a shelf of glasses and a steel rail of pouring bottles.
+        m.bx(v(0.0, 0.560, -0.284), v(1.960, 0.880, 0.008), 0.0, ink(24, 20, 24, 0.5))
+        m.bx(v(0.0, 0.420, -0.322), v(1.960, 0.020, 0.080), 0.004, steel())
+        m.mold([0.0, 0.0, 0.092, 0.0, 0.098, 0.006, 0.098, 0.090, 0.092, 0.096, 0.090, 0.090, 0.090, 0.012, 0.0, 0.012], -0.960, 0.960, at(0.0, 0.660, -0.284).yaw(3.1416), silver())
+        for i in 0..few(d, 11, 6, 0) { let k = fl(i); m.flask(i * 3 + 1, at(k * (if d == 0 { 0.168 } else { 0.32 }) - 0.84, 0.672, -0.334).yaw(3.1416 + 0.4 * (k * 2.1).sin()), if d == 0 { 8 } else { 5 }, 0.0) }
+    }
+    m
+}
+/// Back bar: drawers below, three lit shelves of bottles above, mirror behind.
+fn shelf(name: str, d: u32, mix: u64) -> Model {
+    let m = tier(name, d)
+    m.bx(v(0.0, 1.300, -0.145), v(2.0, 2.560, 0.040), 0.0, walnut())
+    // Base cabinet: two doors, two drawers, stone top.
+    m.bx(v(0.0, 0.440, 0.000), v(2.0, 0.760, 0.330), 0.0, walnut())
+    m.mold([0.150, 0.0, 0.186, 0.0, 0.186, 0.070, 0.178, 0.084, 0.164, 0.090], -1.0, 1.0, id(), ebony())
+    m.mold([0.160, 0.826, 0.196, 0.830, 0.204, 0.838, 0.204, 0.854, 0.196, 0.864, 0.150, 0.866, -0.120, 0.866], -1.0, 1.0, id(), nero())
+    if d < 2 {
+        for i in 0..2 {
+            let x = fl(i) - 0.5
+            m.casing_frame(0.900, 0.480, [0.0, 0.0, 0.0, 0.016, 0.010, 0.020, 0.022, 0.014, 0.034, 0.012, 0.040, 0.002], at(x, 0.360, 0.165), burl())
+            m.casing_frame(0.800, 0.380, [0.0, 0.0, 0.0, 0.006, 0.006, 0.006, 0.006, 0.0], at(x, 0.360, 0.165), gilt())
+            for k in 0..7 { let a = (fl(k) - 3.0) * 0.30; m.ray(a, 0.030, 0.190 - 0.016 * (fl(k) - 3.0).abs(), 0.002, 0.010, 0.006, at(x, 0.215, 0.165), gilt()) }
+            m.casing_frame(0.900, 0.150, [0.0, 0.0, 0.0, 0.014, 0.008, 0.018, 0.018, 0.014, 0.024, 0.010], at(x, 0.715, 0.165), burl())
+            m.add(hose(curve([v(x - 0.06, 0.715, 0.176), v(x - 0.055, 0.712, 0.198), v(x + 0.055, 0.712, 0.198), v(x + 0.06, 0.715, 0.176)], 3).view_of(), 0.0050, 0.0050, 5, false), brass())
+        }
+    }
+    // Silvered back, warmest just under each shelf where the lamps hide.
+    let glass_h: f32 = 0.420
+    for i in 0..4 {
+        let y0 = 0.880 + fl(i) * glass_h
+        for s in 0..2 {
+            let x: f32 = if s == 0 { -0.488 } else { 0.488 }
+            m.add_with(moved(relief(0.900, glass_h - 0.030, if d == 0 { 3 } else { 1 }, if d == 2 { 1 } else { 4 }) { _, _ => 0.0 }, at(x, y0 + glass_h * 0.5 - 0.015, -0.1235))) { p, _ =>
+                let t = (p.y - y0) / glass_h
+                ember(of(K_MIRROR, ink(255, 112, 30, 0.12)), (0.45 + 0.18 * fl(i)) * (0.014 + 0.19 * t * t * t))
+            }
+        }
+    }
+    // The silvering is in strips, with a bronze cover bead over each joint.
+    if d < 2 { for i in 0..8 { let x = (if i < 4 { -0.848 } else { 0.128 }) + fl(i % 4) * 0.240; m.bx(v(x, 1.700, -0.1215), v(0.007, 1.640, 0.004), 0.0, bronze()) } }
+    for i in 0..5 {
+        let y = 0.868 + fl(i) * glass_h
+        if i > 0 {
+            m.mold([-0.120, -0.011, 0.128, -0.011, 0.134, -0.006, 0.134, 0.006, 0.128, 0.011, -0.120, 0.011], -0.965, 0.965, at(0.0, y, 0.0), ebony())
+            m.bx(v(0.0, y - 0.002, 0.1350), v(1.930, 0.010, 0.004), 0.0, brass())
+            // The lamp itself, tucked behind the shelf lip.
+            m.bx(v(0.0, y - 0.0145, -0.092), v(1.880, 0.006, 0.012), 0.0, ember(ink(255, 160, 78, 0.5), 0.7))
+        }
+        if i > 0 && i < 4 && d < 2 { m.tube(v(-0.960, y + 0.055, 0.126), v(0.960, y + 0.055, 0.126), 0.0032, 0.0032, 5, brass()) }
+    }
+    // Uprights: stepped, with a brass spine.
+    for i in 0..3 {
+        let x = (fl(i) - 1.0) * 0.978
+        m.bx(v(x, 1.700, 0.010), v(0.044, 1.680, 0.270), 0.0, walnut())
+        if d < 2 { m.bx(v(x, 1.700, 0.150), v(0.030, 1.680, 0.014), 0.003, burl()); m.bx(v(x, 1.700, 0.159), v(0.010, 1.660, 0.006), 0.0, gilt()) }
+        else { m.bx(v(x, 1.700, 0.150), v(0.012, 1.680, 0.018), 0.0, gilt()) }
+    }
+    // Stock. Rows are packed by width, so no two gaps match.
+    let sides: u32 = if d == 0 { 7 } else { 5 }
+    for i in 0..3 {
+        let y = 0.880 + fl(i + 1) * glass_h
+        let k = mix * 13 + i * 5
+        for s in 0..2 {
+            let x: f32 = if s == 0 { -0.905 } else { 0.075 }
+            let end = x + 0.835
+            while x < end {
+                k += 1
+                let q = dice(k, mix)
+                let kind = (q * 8.0).to_u64() % 8
+                let run: u64 = 1 + (dice(k, mix + 3) * 2.6).to_u64()
+                let wide: f32 = if kind == 3 || kind == 6 { 0.128 } else if kind == 1 || kind == 5 { 0.114 } else { 0.098 }
+                for _ in 0..run {
+                    if x + wide > end + 0.02 { x = end + 1.0; break }
+                    let z = 0.030 + 0.028 * (dice(k, 11 + mix) - 0.5)
+                    if d == 2 { m.tube(v(x + wide * 0.5, y, z), v(x + wide * 0.5, y + 0.24, z), wide * 0.36, 0.013, 5, liquor(kind)) }
+                    else { m.flask(kind, at(x + wide * 0.5, y, z).yaw((dice(k, 7) - 0.5) * 0.7), sides, 0.16) }
+                    x += wide
+                }
+                x += 0.006 + 0.05 * dice(k, mix + 9) * dice(k, 2)
+            }
+        }
+    }
+    // Lowest bay: glasses, a shaker, a clock.
+    if d < 2 {
+        for s in 0..2 { for i in 0..6 {
+            let x = (if s == 0 { -0.880 } else { 0.140 }) + fl(i) * 0.118
+            for r in 0..few(d, 2, 1, 0) { m.blown([pr(0.034, 0.0), pr(0.036, 0.086), pr(0.031, 0.088), pr(0.0, 0.080)], if d == 0 { 8 } else { 5 }, at(x + fl(r) * 0.04, 0.868, 0.100 - fl(r) * 0.085), clear_glass(), 0.06) }
+        } }
+        if mix % 2 == 0 { m.lathe([pr(0.0, 0.0), pr(0.034, 0.0), pr(0.044, 0.120), pr(0.042, 0.128), pr(0.030, 0.156), pr(0.016, 0.168), pr(0.018, 0.188), pr(0.0, 0.198)], seg(d, 14), at(-0.10, 0.868, 0.090), silver()) }
+        else { m.lathe([pr(0.0, 0.0), pr(0.070, 0.0), pr(0.074, 0.010), pr(0.074, 0.040), pr(0.066, 0.046), pr(0.0, 0.046)], seg(d, 20), at(-0.10, 0.868, 0.080), brass()); m.bottle(3, at(-0.10, 0.914, 0.080), 12, true) }
+    }
+    // Pediment: stepped brass, a fan over the middle.
+    m.mold([0.120, 2.548, 0.168, 2.552, 0.182, 2.562, 0.182, 2.584, 0.172, 2.592, 0.172, 2.606, 0.188, 2.612, 0.188, 2.628, 0.176, 2.634, -0.160, 2.634], -1.0, 1.0, id(), burl())
+    m.bx(v(0.0, 2.573, 0.1845), v(2.0, 0.008, 0.005), 0.0, gilt())
+    m.bx(v(0.0, 2.620, 0.1900), v(2.0, 0.007, 0.005), 0.0, gilt())
+    m
+}
+fn bucket(d: u32) -> Model {
+    let m = tier("bucket", d)
+    let n = seg(d, 28)
+    m.lathe([pr(0.0, 0.0), pr(0.070, 0.0), pr(0.078, 0.004), pr(0.076, 0.014), pr(0.084, 0.022), pr(0.098, 0.080), pr(0.112, 0.160), pr(0.117, 0.196), pr(0.126, 0.202), pr(0.131, 0.210), pr(0.128, 0.219), pr(0.118, 0.220), pr(0.110, 0.212), pr(0.104, 0.170)], n, id(), silver())
+    for y in [0.060f32, 0.150] { m.add_at(bloodshot.mesh_torus(if y < 0.1 { 0.0945 } else { 0.1110 }, 0.0036, segs(d, 28), 5), at(0.0, y, 0.0), gilt()) }
+    if d < 2 { for s in 0..2 {
+        let x: f32 = if s == 0 { 1.0 } else { -1.0 }
+        m.stud(0.014, 0.010, seg(d, 10), along(v(x * 0.114, 0.176, 0.0), v(x, 0.0, 0.0)), brass())
+        m.add_at(bloodshot.mesh_torus(0.024, 0.0040, segs(d, 18), 6), at(x * 0.128, 0.154, 0.0).compose(bloodshot.transform_axis_angle(v(1.0, 0.0, 0.0), std.f32.HALF_PI)), brass())
+    } }
+    // Ice, heaped round the neck.
+    let k: u64 = if d == 0 { 30 } else if d == 1 { 16 } else { 5 }
+    for i in 0..k {
+        let a = fl(i) * 2.399
+        let r = 0.098 * (fl(i) / fl(k)).sqrt()
+        let s = 0.026 + 0.010 * dice(i, 3)
+        m.bx_at(v(s, s, s), 0.004, at(a.sin() * r, 0.196 - r * 0.20 + 0.012 * dice(i, 5), a.cos() * r).yaw(a * 1.7).pitch(dice(i, 9) * 2.0), of(K_GLASS, ink(150, 176, 190, 0.05)))
+    }
+    m.bottle(0, at(0.022, 0.066, 0.010).compose(bloodshot.transform_axis_angle(v(0.6, 0.0, -1.0), 0.17)), seg(d, 18), d < 2)
+    // Linen over the rim.
+    if d < 2 { m.add(moved(both(strip([0.086, 0.150, 0.096, 0.200, 0.110, 0.226, 0.128, 0.228, 0.137, 0.214, 0.134, 0.180, 0.127, 0.130, 0.122, 0.080], 0.120, 8, 0.006, 110.0)), id().yaw(-0.5)), of(K_CLOTH, ink(150, 138, 124, 0.9))) }
+    m
+}

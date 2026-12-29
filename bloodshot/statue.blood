@@ -1,0 +1,295 @@
+/// The dancer in the foyer: bronze gown and pleated cape, ivory skin, a lit globe on her raised hand.
+/// Sculpted as fields in the pose she stands in. x is her left, +z is where her chest faces, y is height off the floor.
+namespace lw_assets
+
+/// A limb squashed front to back by `kz`.
+fn oval(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, ra: f32, rb: f32, kz: f32) -> f32 {
+    cone(v(p.x, p.y, p.z / kz), v(a.x, a.y, a.z / kz), v(b.x, b.y, b.z / kz), ra, rb) * kz
+}
+fn muse_torso(p: bloodshot.V3) -> f32 {
+    let d = egg(p, v(0.022, 1.130, -0.008), v(0.146, 0.118, 0.108))
+    d = smin(d, oval(p, v(0.020, 1.200, 0.000), v(0.004, 1.330, 0.008), 0.112, 0.092, 0.80), 0.070)
+    d = smin(d, egg(p, v(-0.004, 1.462, -0.004), v(0.122, 0.146, 0.092)), 0.060)
+    d = smin(d, cone(p, v(-0.128, 1.604, -0.014), v(0.124, 1.580, -0.014), 0.044, 0.044), 0.050)
+    let q = v((p.x + 0.006).abs(), p.y, p.z)
+    smin(d, egg(q, v(0.056, 1.478, 0.062), v(0.050, 0.050, 0.046)), 0.036)
+}
+/// Torso with the slope of the shoulders: what the straps lie on.
+fn muse_girdle(p: bloodshot.V3) -> f32 {
+    let d = smin(muse_torso(p), muse_neck(p), 0.034)
+    d = smin(d, cone(p, v(-0.012, 1.668, -0.022), v(-0.118, 1.630, -0.018), 0.026, 0.026), 0.040)
+    smin(d, cone(p, v(0.012, 1.668, -0.022), v(0.114, 1.606, -0.018), 0.026, 0.026), 0.040)
+}
+fn muse_neck(p: bloodshot.V3) -> f32 { cone(p, v(-0.004, 1.600, -0.016), v(0.006, 1.770, -0.002), 0.044, 0.039) }
+
+@derive(Copy)
+struct MuseSkin { k: f32 }
+impl bloodshot.SdfField for MuseSkin {
+    fn dist(f: MuseSkin, p: bloodshot.V3) -> f32 {
+        let d = muse_girdle(p)
+        // Collar bones, the two cords of the neck.
+        d = smin(d, cone(p, v(-0.018, 1.598, 0.046), v(-0.128, 1.634, 0.012), 0.0085, 0.0070), 0.016)
+        d = smin(d, cone(p, v(0.012, 1.594, 0.046), v(0.122, 1.606, 0.012), 0.0085, 0.0070), 0.016)
+        d = smin(d, cone(p, v(-0.014, 1.606, 0.040), v(-0.036, 1.752, 0.006), 0.0090, 0.0110), 0.016)
+        d = smin(d, cone(p, v(0.008, 1.602, 0.040), v(0.044, 1.752, 0.000), 0.0090, 0.0110), 0.016)
+        d = smax(d, 0.0 - egg(p, v(-0.003, 1.606, 0.060), v(0.012, 0.012, 0.018)), 0.010)
+        // Raised arm.
+        d = smin(d, egg(p, v(-0.156, 1.618, -0.010), v(0.050, 0.048, 0.046)), 0.030)
+        d = smin(d, cone(p, v(-0.160, 1.622, -0.010), v(-0.258, 1.700, 0.012), 0.042, 0.038), 0.026)
+        d = smin(d, cone(p, v(-0.258, 1.700, 0.012), v(-0.344, 1.762, 0.030), 0.038, 0.030), 0.018)
+        d = smin(d, cone(p, v(-0.344, 1.762, 0.030), v(-0.354, 1.840, 0.037), 0.031, 0.0335), 0.020)
+        d = smin(d, cone(p, v(-0.354, 1.840, 0.037), v(-0.355, 1.990, 0.045), 0.0335, 0.0190), 0.014)
+        // Lowered arm.
+        d = smin(d, egg(p, v(0.150, 1.580, -0.010), v(0.048, 0.050, 0.046)), 0.030)
+        d = smin(d, cone(p, v(0.154, 1.574, -0.010), v(0.226, 1.480, -0.018), 0.041, 0.037), 0.026)
+        d = smin(d, cone(p, v(0.226, 1.480, -0.018), v(0.290, 1.398, -0.016), 0.037, 0.030), 0.018)
+        d = smin(d, cone(p, v(0.290, 1.398, -0.016), v(0.360, 1.356, 0.010), 0.031, 0.0330), 0.020)
+        d = smin(d, cone(p, v(0.360, 1.356, 0.010), v(0.476, 1.294, 0.056), 0.0330, 0.0185), 0.014)
+        // Shoulder blades, furrow of the spine.
+        d = smin(d, egg(p, v(-0.070, 1.530, -0.084), v(0.036, 0.052, 0.018)), 0.030)
+        d = smin(d, egg(p, v(0.066, 1.520, -0.084), v(0.036, 0.052, 0.018)), 0.030)
+        d = smax(d, 0.0 - cone(p, v(-0.002, 1.600, -0.080), v(0.008, 1.300, -0.106), 0.010, 0.010), 0.020)
+        fmax(d, 1.400 - p.y) * 0.85 * f.k
+    }
+}
+@derive(Copy)
+struct MuseGown { k: f32 }
+impl bloodshot.SdfField for MuseGown {
+    fn dist(f: MuseGown, p: bloodshot.V3) -> f32 {
+        // Bodice: pleats fanning up from the clasp at her left hip, cut to a deep V before and lower behind.
+        let a = std.f32.atan2(p.x - 0.075, p.y - 1.240)
+        let far = v(p.x - 0.075, p.y - 1.240, 0.0).length()
+        let pleat = (a * 17.0).sin().abs()
+        let body = muse_torso(p) - 0.0065 - 0.0050 * pleat * ramp(0.02, 0.10, far) * ramp(1.18, 1.26, p.y)
+        let line = mixf(1.430, 1.505 + 0.42 * (p.x + 0.004).abs(), ramp(-0.040, 0.020, p.z))
+        body = smax(body, (p.y - line) * 0.9, 0.006)
+        if p.y > 1.420 { body = fmin(body, smax(muse_girdle(p) - 0.0065, ((p.x + 0.006).abs() - 0.080).abs() - 0.0085, 0.003)) }
+        // Legs under the cloth: weight on her left, right knee forward.
+        let l = cone(p, v(0.076, 1.100, 0.000), v(0.070, 0.760, 0.018), 0.090, 0.060)
+        l = smin(l, cone(p, v(0.070, 0.760, 0.018), v(0.060, 0.440, -0.020), 0.062, 0.044), 0.040)
+        let r = cone(p, v(-0.056, 1.100, 0.014), v(-0.084, 0.784, 0.128), 0.090, 0.061)
+        r = smin(r, cone(p, v(-0.084, 0.784, 0.128), v(-0.120, 0.430, 0.030), 0.060, 0.042), 0.036)
+        let legs = smin(l, r, 0.090) - 0.006
+        // Skirt: rounded ridges, sharp valleys, widening to the floor.
+        let t = sat((1.040 - p.y) / 0.670)
+        let e = v(p.x - 0.004 + 0.020 * t, 0.0, (p.z + 0.010 * t) / 0.86)
+        let th = std.f32.atan2(e.x, e.z)
+        let phase = th * 6.0 + 0.9 * (th * 2.0 + 0.6).sin() + 0.5 * (th * 5.0 + 2.0).sin() + (1.0 - p.y) * 0.9
+        let deep = 0.050 * ramp(1.120, 0.520, p.y)
+        let wide = 0.146 + 0.128 * t * t + 0.030 * ramp(0.440, 0.366, p.y)
+        let small = 0.006 * (phase * 3.0 + 1.0).sin() * ramp(0.90, 0.50, p.y)
+        let skirt = (v(e.x, 0.0, e.z).length() - wide + deep * (1.0 - phase.sin().abs()) - small) * 0.80
+        skirt = smax(skirt, p.y - 1.150, 0.060)
+        let d = smin(legs, skirt, 0.046)
+        // Cloth pulled across from hip to knee.
+        for i in 0..4 {
+            let u = i.to_f32()
+            d = smin(d, cone(p, v(0.150 - 0.012 * u, 1.150 - 0.055 * u, 0.050 + 0.008 * u), v(-0.070 - 0.012 * u, 0.960 - 0.080 * u, 0.142 + 0.014 * u), 0.012, 0.004), 0.024)
+        }
+        d = smin(d, body, 0.030)
+        // Toes of the trailing foot.
+        d = smin(d, egg(p, v(-0.132, 0.386, 0.196), v(0.032, 0.022, 0.070)), 0.012)
+        fmax(d, 0.366 - p.y) * 0.72 * f.k
+    }
+}
+fn muse_cape_edge(x: f32, y: f32) -> f32 {
+    poly([-0.352, 1.972, -0.340, 1.785, -0.250, 1.722, -0.150, 1.648, 0.0, 1.606, 0.150, 1.602, 0.235, 1.500, 0.300, 1.424, 0.520, 1.306, 0.585, 1.120, 0.570, 0.860, 0.470, 0.660, 0.300, 0.520, 0.080, 0.440, -0.140, 0.470, -0.320, 0.640, -0.440, 0.920, -0.490, 1.300, -0.470, 1.660], x, y)
+}
+/// Where the cape hangs, before pleating.
+fn muse_cape_z(x: f32, y: f32) -> f32 { -0.120 + 0.158 * ramp(0.110, 0.420, x.abs()) - 0.150 * ramp(1.360, 0.460, y) }
+/// Knife pleats running out from the nape, folded flat like paper. Seen from both sides, with a turned gilt hem.
+fn Model.muse_cape(mut m: Model, d: u32) {
+    let n = few(d, 68, 46, 20)
+    let rows = few(d, 7, 5, 2)
+    let sheet = bloodshot.Mesh3D {}
+    let hem = bloodshot.Mesh3D {}
+    let last: Vec<bloodshot.V3> = []
+    for i in 0..n + 1 {
+        let a = mixf(-2.120, 0.850, fl(i) / fl(n))
+        let u = v(a.sin(), 0.0 - a.cos(), 0.0)
+        // March out along the pleat to find where the cloth starts and stops.
+        let r0: f32 = -1.0
+        let r1: f32 = 0.0
+        for k in 0..240 { let r = 0.020 + k.to_f32() * 0.005; if muse_cape_edge(0.010 + u.x * r, 1.740 + u.y * r) < 0.0 { if r0 < 0.0 { r0 = r }; r1 = r } }
+        if r0 < 0.0 { r0 = 0.10; r1 = 0.10 }
+        let up = i % 2 == 0
+        if up { r1 += 0.022 }
+        let now: Vec<bloodshot.V3> = []
+        for j in 0..rows + 2 {
+            // The last row is the hem band.
+            let r = if j <= rows { mixf(r0, r1 - 0.026, fl(j) / fl(rows)) } else { r1 }
+            let x = 0.010 + u.x * r
+            let y = 1.740 + u.y * r
+            now.push(v(x, y, muse_cape_z(x, y) + (if up { -0.5 } else { 0.5 }) * 0.066 * ramp(0.08, 0.75, r)))
+        }
+        if i > 0 { for j in 0..rows + 1 {
+            let t = if j < rows { sheet.clone() } else { hem.clone() }
+            facet(mut t, last[j], last[j + 1], now[j + 1])
+            facet(mut t, last[j], now[j + 1], now[j])
+            if j < rows { sheet = move t } else { hem = move t }
+        } }
+        last = move now
+    }
+    m.add(both(sheet), alloy(112, 100, 74, 0.42))
+    m.add(both(hem), gilt())
+}
+fn muse_head_space(p: bloodshot.V3) -> bloodshot.V3 {
+    let q = p.sub(v(0.004, 1.836, 0.010))
+    let cy: f32 = 0.891
+    let sy: f32 = -0.454
+    let x = q.x * cy - q.z * sy
+    let z = q.x * sy + q.z * cy
+    let cp: f32 = 0.978
+    let sp: f32 = 0.208
+    let y1 = q.y * cp - z * sp
+    let z1 = q.y * sp + z * cp
+    // Tipped a little toward the lowered arm.
+    v(x * 0.990 + y1 * 0.139, y1 * 0.990 - x * 0.139, z1)
+}
+@derive(Copy)
+struct MuseHead { k: f32 }
+impl bloodshot.SdfField for MuseHead {
+    fn dist(f: MuseHead, p: bloodshot.V3) -> f32 {
+        let q = muse_head_space(p)
+        let m = mirror(q)
+        let d = egg(q, v(0.0, 0.030, -0.014), v(0.069, 0.082, 0.090))
+        d = smin(d, egg(q, v(0.0, -0.014, 0.012), v(0.0545, 0.082, 0.074)), 0.034)
+        d = smin(d, egg(q, v(0.0, -0.056, 0.032), v(0.031, 0.034, 0.042)), 0.034)
+        d = smin(d, egg(q, v(0.0, -0.081, 0.062), v(0.011, 0.010, 0.011)), 0.020)
+        d = smin(d, egg(m, v(0.035, -0.014, 0.052), v(0.018, 0.018, 0.021)), 0.030)
+        // Brow in a long arch, shallow sockets, heavy closed lids with a lash line.
+        d = smax(d, 0.0 - egg(m, v(0.0270, 0.0110, 0.0980), v(0.0210, 0.0120, 0.0190)), 0.014)
+        d = smin(d, cone(m, v(0.0085, 0.0330, 0.0835), v(0.0290, 0.0395, 0.0745), 0.0034, 0.0038), 0.014)
+        d = smin(d, cone(m, v(0.0290, 0.0395, 0.0745), v(0.0470, 0.0310, 0.0560), 0.0038, 0.0026), 0.014)
+        d = smin(d, egg(m, v(0.0285, 0.0090, 0.0715), v(0.0172, 0.0105, 0.0132)), 0.0035)
+        d = smax(d, 0.0 - cone(m, v(0.0130, 0.0020, 0.0850), v(0.0290, -0.0005, 0.0850), 0.0022, 0.0024), 0.003)
+        d = smax(d, 0.0 - cone(m, v(0.0290, -0.0005, 0.0850), v(0.0450, 0.0035, 0.0735), 0.0024, 0.0020), 0.003)
+        // Nose and mouth.
+        d = smin(d, cone(q, v(0.0, 0.0290, 0.0820), v(0.0, -0.0160, 0.0975), 0.0046, 0.0058), 0.013)
+        d = smin(d, egg(q, v(0.0, -0.0185, 0.0980), v(0.0070, 0.0062, 0.0080)), 0.006)
+        d = smin(d, egg(m, v(0.0082, -0.0212, 0.0890), v(0.0046, 0.0046, 0.0076)), 0.005)
+        d = smin(d, cone(m, v(0.0045, -0.0435, 0.0865), v(0.0225, -0.0490, 0.0735), 0.0046, 0.0018), 0.005)
+        d = smin(d, cone(m, v(0.0, -0.0548, 0.0845), v(0.0165, -0.0525, 0.0760), 0.0058, 0.0028), 0.005)
+        d = smax(d, 0.0 - cone(m, v(0.0, -0.0490, 0.0945), v(0.0235, -0.0500, 0.0785), 0.0024, 0.0020), 0.003)
+        d = smin(d, muse_neck(p), 0.022)
+        fmax(d, 1.672 - p.y) * 0.80 * f.k
+    }
+}
+@derive(Copy)
+struct MuseHair { k: f32 }
+impl bloodshot.SdfField for MuseHair {
+    fn dist(f: MuseHair, p: bloodshot.V3) -> f32 {
+        let q = muse_head_space(p)
+        // Finger waves, then a rolled knot at the nape.
+        let w = (q.y * 175.0 + 1.5 * (q.z * 58.0 + q.x.abs() * 20.0).sin() + q.z * 40.0).sin()
+        let d = egg(q, v(0.0, 0.034, -0.018), v(0.0800, 0.0865, 0.0985)) - 0.0034 * w
+        d = smax(d, (q.z - 0.036 - 0.58 * q.y - 0.10 * q.x.abs()) * 0.8, 0.010)
+        d = smax(d, (-0.054 - q.y - 0.20 * q.z), 0.010)
+        let coil = egg(q, v(0.0, -0.034, -0.104), v(0.046, 0.034, 0.034))
+        let ca = std.f32.atan2(q.x, q.y + 0.034)
+        d = smin(d, coil - 0.0030 * (ca * 5.0 + v(q.x, q.y + 0.034, 0.0).length() * 170.0).sin(), 0.008)
+        // A curl brought forward on each cheek.
+        d = smin(d, cone(mirror(q), v(0.066, 0.004, 0.018), v(0.059, -0.028, 0.040), 0.0110, 0.0050), 0.010)
+        d * 0.72 * f.k
+    }
+}
+/// Raised hand under the globe (`which` 0), open hand taking the edge of the cape (1).
+@derive(Copy)
+struct MuseHand { which: f32 }
+impl bloodshot.SdfField for MuseHand {
+    fn dist(f: MuseHand, p: bloodshot.V3) -> f32 {
+        if f.which < 0.5 {
+            let d = cone(p, v(-0.355, 1.960, 0.044), v(-0.356, 2.010, 0.046), 0.0215, 0.0190)
+            d = smin(d, egg(p, v(-0.357, 2.034, 0.045), v(0.036, 0.030, 0.021)), 0.014)
+            let g = v(-0.360, 2.158, 0.048)
+            for i in 0..5 {
+                let a = if i < 4 { -2.55 + i.to_f32() * 0.52 } else { 0.95 }
+                let u = v(a.sin(), 0.0, a.cos())
+                let b = v(-0.357, 2.040, 0.045).add(u.mul(0.024))
+                let m = g.add(u.mul(0.070)).sub(v(0.0, 0.092, 0.0))
+                let e = g.add(u.mul(0.098)).sub(v(0.0, 0.058, 0.0))
+                d = smin(d, smin(cone(p, b, m, 0.0092, 0.0080), cone(p, m, e, 0.0080, 0.0058), 0.004), 0.006)
+            }
+            return d * 0.85
+        }
+        let d = cone(p, v(0.446, 1.310, 0.044), v(0.488, 1.288, 0.061), 0.0200, 0.0180)
+        d = smin(d, egg(p, v(0.516, 1.274, 0.070), v(0.036, 0.017, 0.030)), 0.014)
+        for i in 0..4 {
+            let u = i.to_f32()
+            let b = v(0.540, 1.268 - 0.002 * u, 0.094 - 0.0155 * u)
+            let m = b.add(v(0.034, -0.004 - 0.004 * u, 0.010 - 0.004 * u))
+            let e = m.add(v(0.024, -0.016 - 0.005 * u, 0.004 - 0.003 * u))
+            d = smin(d, smin(cone(p, b, m, 0.0086, 0.0074), cone(p, m, e, 0.0074, 0.0052), 0.004), 0.005)
+        }
+        d = smin(d, smin(cone(p, v(0.502, 1.276, 0.092), v(0.524, 1.262, 0.116), 0.0098, 0.0082), cone(p, v(0.524, 1.262, 0.116), v(0.546, 1.250, 0.122), 0.0082, 0.0060), 0.004), 0.008)
+        d * 0.85
+    }
+}
+
+/// All three detail levels, thinned from one cast of each field.
+fn statues() -> Vec<Model> needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let skin = cast_field(MuseSkin { k: 1.0 }, v(-0.41, 1.39, -0.16), v(0.51, 2.02, 0.14), 0.0062)?
+    let gown = cast_field(MuseGown { k: 1.0 }, v(-0.36, 0.355, -0.34), v(0.36, 1.70, 0.36), 0.0068)?
+    let head = cast_field(MuseHead { k: 1.0 }, v(-0.105, 1.665, -0.115), v(0.115, 1.965, 0.135), 0.0027)?
+    let hair = cast_field(MuseHair { k: 1.0 }, v(-0.125, 1.735, -0.165), v(0.145, 1.985, 0.120), 0.0036)?
+    let ra = cast_field(MuseHand { which: 0.0 }, v(-0.475, 1.935, -0.075), v(-0.245, 2.125, 0.175), 0.0036)?
+    let rb = cast_field(MuseHand { which: 1.0 }, v(0.418, 1.205, 0.015), v(0.625, 1.340, 0.140), 0.0036)?
+    let ivory = of(K_STONE, ink(232, 218, 198, 0.22))
+    let metal = alloy(156, 122, 76, 0.40)
+    let out: Vec<Model> = []
+    for d in 0..3u32 {
+        let m = tier("statue", d)
+        m.add(thin(skin, MuseSkin { k: 1.0 }, few(d, 4000, 1700, 420).to_u32(), 60.0, 0.003), ivory)
+        m.add(thin(head, MuseHead { k: 1.0 }, few(d, 5600, 1500, 240).to_u32(), 60.0, 0.0012), ivory)
+        m.add(thin(ra, MuseHand { which: 0.0 }, few(d, 1300, 420, 60).to_u32(), 60.0, 0.0015), ivory)
+        m.add(thin(rb, MuseHand { which: 1.0 }, few(d, 1100, 360, 60).to_u32(), 60.0, 0.0015), ivory)
+        m.add(thin(hair, MuseHair { k: 1.0 }, few(d, 2400, 800, 160).to_u32(), 60.0, 0.0015), alloy(96, 62, 36, 0.36))
+        m.add_with(thin(gown, MuseGown { k: 1.0 }, few(d, 7600, 3200, 640).to_u32(), 50.0, 0.003)) { p, _ => if p.y < 0.392 { gilt() } else { metal } }
+        m.muse_cape(d)
+        // Jewellery: band, collar, girdle and clasp, armlet, bracelets.
+        let loop_ = segs(d, 34)
+        let band: Vec<bloodshot.V3> = []
+        let belt: Vec<bloodshot.V3> = []
+        for i in 0..loop_ {
+            let a = fl(i) * std.f32.TAU / fl(loop_)
+            belt.push(v(0.013 + a.sin() * 0.116, 1.272 - a.sin() * 0.022, 0.003 + a.cos() * 0.097))
+            band.push(v(a.sin() * 0.0800, 0.052 + 0.010 * a.cos(), -0.018 + a.cos() * 0.0985))
+        }
+        for y in [0.0f32, 0.017] { let b: Vec<bloodshot.V3> = []; for q in belt { b.push(q.add(v(0.0, y, 0.0))) }; m.add(hose(b.view_of(), 0.0095, 0.0095, segs(d, 7), true), gilt()) }
+        m.add(moved(hose(band.view_of(), 0.0062, 0.0062, segs(d, 7), true), muse_head_xf()), gilt())
+        let fan = muse_head_xf().compose(at(0.0535, 0.058, 0.0580).yaw(0.72).pitch(-0.30))
+        for i in 0..5 { m.ray((fl(i) - 2.0) * 0.34, 0.008, 0.052 - 0.004 * (fl(i) - 2.0).abs(), 0.0016, 0.0056, 0.005, fan, gilt()) }
+        m.add_at(bloodshot.mesh_torus(0.0465, 0.0075, segs(d, 26), 6), at(-0.001, 1.676, -0.010).pitch(0.10), gilt())
+        if d < 2 { for i in 0..9 { let a = (fl(i) - 4.0) * 0.30; m.gem(moved(crystal([0.0, -0.030, 0.0060, -0.016, 0.0, 0.0], 5), at(-0.001 + a.sin() * 0.049, 1.671 - 0.010 * a.cos(), -0.010 + a.cos() * 0.051)), 1.0) } }
+        let clasp = at(0.082, 1.268, 0.086).yaw(0.62)
+        for i in 0..9 { m.ray((fl(i) - 4.0) * 0.36, 0.010, 0.050, 0.0020, 0.0072, 0.007, clasp, gilt()) }
+        m.lathe([pr(0.016, 0.0), pr(0.014, 0.010), pr(0.0, 0.014)], seg(d, 12), clasp.compose(facing(0.0, 0.0, 0.0)), gilt())
+        m.add_at(bloodshot.mesh_torus(0.0395, 0.0060, segs(d, 20), 6), along(v(-0.262, 1.704, 0.013), v(-0.72, 0.60, 0.15)), gilt())
+        m.add_at(bloodshot.mesh_torus(0.0235, 0.0050, segs(d, 18), 6), along(v(-0.3552, 1.958, 0.0435), v(0.0, 1.0, 0.05)), gilt())
+        m.add_at(bloodshot.mesh_torus(0.0235, 0.0050, segs(d, 18), 6), along(v(0.452, 1.307, 0.0465), v(0.84, -0.45, 0.33)), gilt())
+        // Globe in its cup.
+        m.lathe([pr(0.0, -0.106), pr(0.022, -0.104), pr(0.050, -0.094), pr(0.066, -0.082), pr(0.062, -0.078), pr(0.0, -0.090)], seg(d, 22), at(-0.360, 2.158, 0.048), gilt())
+        m.add_local(bloodshot.Mesh3D.icosphere(0.098, if d == 0 { 3 } else { 2 }), at(-0.360, 2.158, 0.048)) { q => ember(ink(255, 196, 122, 0.24), 0.22 + 0.16 * ramp(0.10, -0.08, q.y)) }
+        // Plinth: black marble, stepped, a sunrise on each face.
+        let r0: f32 = if d == 2 { 0.0 } else { 0.006 }
+        m.bx(v(0.0, 0.035, 0.0), v(0.860, 0.070, 0.860), r0, lacquer())
+        m.bx(v(0.0, 0.076, 0.0), v(0.830, 0.014, 0.830), 0.0, brass())
+        m.bx(v(0.0, 0.180, 0.0), v(0.770, 0.220, 0.770), 0.0, nero())
+        m.bx(v(0.0, 0.294, 0.0), v(0.796, 0.012, 0.796), 0.0, brass())
+        m.bx(v(0.0, 0.316, 0.0), v(0.820, 0.034, 0.820), r0, nero())
+        m.lathe([pr(0.386, 0.332), pr(0.392, 0.338), pr(0.392, 0.352), pr(0.380, 0.358), pr(0.366, 0.366), pr(0.0, 0.366)], seg(d, 40), id(), brass())
+        m.lathe([pr(0.358, 0.3655), pr(0.352, 0.3690), pr(0.0, 0.3690)], seg(d, 40), id(), lacquer())
+        if d < 2 { for f in 0..4 {
+            let o = id().yaw(fl(f) * std.f32.HALF_PI).compose(at(0.0, 0.0, 0.385))
+            m.casing_frame(0.690, 0.180, [0.0, 0.0, 0.0, 0.006, 0.006, 0.010, 0.012, 0.006, 0.012, 0.0], o.compose(at(0.0, 0.186, 0.0)), gilt())
+            for i in 0..11 { let a = (fl(i) - 5.0) * 0.272; m.ray(a, 0.040, fmin(0.148 / fmax(a.cos(), 0.001), 0.310), 0.0026, 0.0080, 0.007, o.compose(at(0.0, 0.112, 0.0)), if i % 2 == 0 { gilt() } else { bronze() }) }
+            m.plate([-0.034, 0.0, 0.034, 0.0, 0.026, 0.024, 0.0, 0.034, -0.026, 0.024], 0.014, 0.006, o.compose(at(0.0, 0.110, 0.0)), gilt())
+        } }
+        out.push(move m)
+    }
+    out
+}
+/// Head space back to the room, for things she wears on her head.
+fn muse_head_xf() -> bloodshot.Transform3D {
+    at(0.004, 1.836, 0.010).compose(bloodshot.transform_axis_angle(v(0.0, 1.0, 0.0), -0.471)).compose(bloodshot.transform_axis_angle(v(1.0, 0.0, 0.0), -0.2095)).compose(bloodshot.transform_axis_angle(v(0.0, 0.0, 1.0), -0.1395))
+}

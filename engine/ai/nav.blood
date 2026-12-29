@@ -1,0 +1,151 @@
+/// A distance field around the player, shared by every enemy. Walking downhill approaches, uphill retreats,
+/// across it circles: one search serves the whole room.
+namespace lw
+
+pub struct Nav {
+    pub nx: u64
+    pub nz: u64
+    pub cell: f32
+    pub blocked: Vec<bool>
+    pub dist: Vec<u32>
+    pub heap: Vec<Vec<u32>>
+}
+pub const NAV_FAR: u32 = 0xffffff
+
+pub fn Nav.new(w: f32, d: f32) -> Nav {
+    let cell: f32 = 0.5
+    let nx = (w / cell).to_u64() + 1
+    let nz = (d / cell).to_u64() + 1
+    let n = Nav { nx, nz, cell, blocked: Vec.filled(nx * nz, false), dist: Vec.filled(nx * nz, NAV_FAR), heap: [] }
+    for _ in 0..16 { n.heap.push([]) }
+    n
+}
+pub fn Nav.index(n: Nav, p: V3) -> u64 {
+    let i = clamp(p.x / n.cell, 0.0, (n.nx - 1).to_f32()).to_u64()
+    let j = clamp(p.z / n.cell, 0.0, (n.nz - 1).to_f32()).to_u64()
+    j * n.nx + i
+}
+pub fn Nav.rebuild(mut n: Nav, w: Solids) {
+    for j in 0..n.nz { for i in 0..n.nx {
+        let p = v3((i.to_f32() + 0.5) * n.cell, 0.1, (j.to_f32() + 0.5) * n.cell)
+        n.blocked[j * n.nx + i] = w.push_out(p, 0.30, true).hit
+    } }
+}
+/// Dial's algorithm with 5/7 step costs.
+pub fn Nav.flood(mut n: Nav, from: V3, w: Solids) {
+    for i in 0..n.dist.len() { n.dist[i] = NAV_FAR }
+    for b in 0..16 { n.heap[b].clear() }
+    let s = n.index(from)
+    n.dist[s] = 0
+    n.heap[0].push(s.to_u32())
+    // Someone tucked against furniture stands in a blocked cell: start from every open cell they could step to.
+    if n.blocked[s] { for t in n.steps_from(from, w) { n.dist[t.to_u64()] = 5; n.heap[5].push(t) } }
+    let level: u32 = 0
+    let idle: u32 = 0
+    while idle < 16 {
+        let b = (level % 16).to_u64()
+        if n.heap[b].len() == 0 { idle += 1; level += 1; continue }
+        idle = 0
+        let k: u64 = 0
+        while k < n.heap[b].len() {
+            let c = n.heap[b][k].to_u64()
+            k += 1
+            let d0 = n.dist[c]
+            if d0 != level { continue }
+            let ci = c % n.nx
+            let cj = c / n.nx
+            for q in 0..8 {
+                let dx = STEP_X[q]
+                let dz = STEP_Z[q]
+                let i = ci.to_i32() + dx
+                let j = cj.to_i32() + dz
+                if i < 0 || j < 0 || i >= n.nx.to_i32() || j >= n.nz.to_i32() { continue }
+                let t = j.to_u64() * n.nx + i.to_u64()
+                if n.blocked[t] { continue }
+                let diag = dx != 0 && dz != 0
+                if diag && (n.blocked[cj * n.nx + i.to_u64()] || n.blocked[j.to_u64() * n.nx + ci]) { continue }
+                let nd = d0 + (if diag { 7 } else { 5 })
+                if nd < n.dist[t] { n.dist[t] = nd; n.heap[(nd % 16).to_u64()].push(t.to_u32()) }
+            }
+        }
+        n.heap[b].clear()
+        level += 1
+    }
+}
+/// Open cells within a short unobstructed step of `p`.
+pub fn Nav.steps_from(n: Nav, p: V3, w: Solids) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let c = n.index(p)
+    let ci = (c % n.nx).to_i32()
+    let cj = (c / n.nx).to_i32()
+    for dj in 0..7 { for di in 0..7 {
+        let i = ci + di.to_i32() - 3
+        let j = cj + dj.to_i32() - 3
+        if i < 0 || j < 0 || i >= n.nx.to_i32() || j >= n.nz.to_i32() { continue }
+        let t = j.to_u64() * n.nx + i.to_u64()
+        if n.blocked[t] { continue }
+        let d = n.centre(t).sub(p).flat()
+        let l = d.len2()
+        if l < 0.01 || !w.ray(v3(p.x, 0.1, p.z), d.mul(1.0 / l), l, F_WALK).hit { out.push(t.to_u32()) }
+    } }
+    out
+}
+pub fn Nav.centre(n: Nav, t: u64) -> V3 { v3(((t % n.nx).to_f32() + 0.5) * n.cell, 0.0, ((t / n.nx).to_f32() + 0.5) * n.cell) }
+/// Nearest open cell that has a route to the player, for anyone who ended up somewhere they should not be.
+pub fn Nav.rescue(n: Nav, p: V3) -> V3 {
+    let best = p
+    let bs: f32 = 1.0e9
+    for t in 0..n.dist.len() {
+        if n.blocked[t] || n.dist[t] >= NAV_FAR || n.dist[t] < 30 { continue }
+        let c = n.centre(t)
+        let d = c.dist2(p)
+        if d < bs { bs = d; best = c }
+    }
+    best
+}
+const STEP_X: [i32; 8] = [1, -1, 0, 0, 1, 1, -1, -1]
+const STEP_Z: [i32; 8] = [0, 0, 1, -1, 1, -1, 1, -1]
+
+/// Path distance to the player in metres.
+pub fn Nav.metres(n: Nav, p: V3) -> f32 { let d = n.dist[n.index(p)]; if d >= NAV_FAR { 999.0 } else { d.to_f32() * n.cell / 5.0 } }
+
+/// Direction that best changes the distance: `want` -1 approaches, +1 retreats, 0 circles toward `side`.
+pub fn Nav.steer(n: Nav, p: V3, want: i32, side: f32, w: Solids) -> V3 {
+    let c = n.index(p)
+    let ci = (c % n.nx).to_i32()
+    let cj = (c / n.nx).to_i32()
+    let here = n.dist[c]
+    if here >= NAV_FAR || n.blocked[c] {
+        // Wedged against something: head for the best open spot within a step.
+        let at = V3 {}
+        let low: f32 = 1.0e9
+        for t in n.steps_from(p, w) {
+            let q = n.centre(t.to_u64())
+            let s = n.dist[t.to_u64()].to_f32() + q.dist2(p) * 12.0
+            if n.dist[t.to_u64()] < NAV_FAR && s < low { low = s; at = q.sub(p).flat() }
+        }
+        return if at.len2() > 0.05 { at.unit2() } else { V3 {} }
+    }
+    let g = V3 {}
+    let best = V3 {}
+    let bs: f32 = -1.0e9
+    for q in 0..8 {
+        let i = ci + STEP_X[q]
+        let j = cj + STEP_Z[q]
+        if i < 0 || j < 0 || i >= n.nx.to_i32() || j >= n.nz.to_i32() { continue }
+        let t = j.to_u64() * n.nx + i.to_u64()
+        let d = v3(STEP_X[q].to_f32(), 0.0, STEP_Z[q].to_f32()).unit2()
+        if n.blocked[t] || n.dist[t] >= NAV_FAR { g = g.sub(d.mul(0.5)); continue }
+        let drop = here.to_f32() - n.dist[t].to_f32()
+        g = g.add(d.mul(drop))
+        // Aim at the cell centre so corners are rounded, not clipped.
+        let gain = if want < 0 { drop } else { 0.0 - drop }
+        if gain > bs { bs = gain; best = v3((i.to_f32() + 0.5) * n.cell, 0.0, (j.to_f32() + 0.5) * n.cell).sub(p).unit2() }
+    }
+    if want == 0 {
+        let toward = g.unit2()
+        return v3(toward.z * side, 0.0, 0.0 - toward.x * side)
+    }
+    if here == 0 { return V3 {} }
+    best
+}

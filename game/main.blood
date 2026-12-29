@@ -1,0 +1,167 @@
+/// The boundary with the browser. A session is a boxed `Session`; every buffer crosses as a flat slice.
+namespace lw
+
+struct Session { g: Game, tape: Vec<u32>, bot: u32, last: Input }
+
+@export("lw_root")
+pub fn root() -> u32 { 1 }
+
+fn key(mode: u32, stage: u32) -> u32 { if mode == 4 || mode == 5 { G_ENDLESS } else if mode == 6 { G_HALL2 } else { stage } }
+
+@export("lw_open")
+pub fn lw_open(seed: u32, mode: u32, level: u32, cinema: u32, hz: f32, stage: u32, bot: u32) -> u64 {
+    let g = new_game(Options { seed, mode, level: if level > 2 { 2 } else { level }, cinema: cinema != 0, hz: clamp(hz, 50.0, 240.0) }, key(mode, stage))
+    std.hot.box_new<Session>(move Session { g, tape: [], bot, last: Input {} })
+}
+@export("lw_close")
+pub fn lw_close(h: u64) { let _ = std.hot.box_take<Session>(h) }
+
+/// Quantised input: what is played is exactly what is recorded.
+fn unpack(a: u32, b: u32) -> Input {
+    let mx = ((a & 0xff).to_i32() - 127).to_f32() / 127.0
+    let my = (((a >> 8) & 0xff).to_i32() - 127).to_f32() / 127.0
+    let ax = ((b & 0xffff).to_i32() - 32767).to_f32() / 8191.0
+    let ay = (((b >> 16) & 0xffff).to_i32() - 32767).to_f32() / 8191.0
+    Input { mx, my, ax, ay, b: a >> 16 }
+}
+fn q8(x: f32) -> u32 { ((clamp(x, -1.0, 1.0) * 127.0).round() + 127.0).to_u32() }
+fn q16(x: f32) -> u32 { ((clamp(x, -4.0, 4.0) * 8191.0).round() + 32767.0).to_u32() }
+fn pack_a(i: Input) -> u32 { q8(i.mx) | (q8(i.my) << 8) | (i.b << 16) }
+fn pack_b(i: Input) -> u32 { q16(i.ax) | (q16(i.ay) << 16) }
+
+/// Advance one tick. `beat` is the music pulse, for visuals only.
+@export("lw_tick")
+pub fn lw_tick(h: u64, mx: f32, my: f32, ax: f32, ay: f32, b: u32, beat: f32, loud: f32) {
+    let _ = std.hot.try_with_box_mut<Session, ()>(h) { s =>
+        let i = if s.bot > 0 { s.g.bot(s.bot == 2) } else { Input { mx, my, ax, ay, b } }
+        let a = pack_a(i)
+        let c = pack_b(i)
+        s.tape.push(a)
+        s.tape.push(c)
+        s.g.beat = beat
+        s.g.loud = loud
+        s.g.step(unpack(a, c))
+    }
+}
+/// Replay one recorded tick.
+@export("lw_play")
+pub fn lw_play(h: u64, a: u32, b: u32, beat: f32, loud: f32) {
+    let _ = std.hot.try_with_box_mut<Session, ()>(h) { s => s.g.beat = beat; s.g.loud = loud; s.g.step(unpack(a, b)) }
+}
+@export("lw_view")
+pub fn lw_view(h: u64, aspect: f32, shake: f32, mode: u32, x: f32, y: f32, z: f32, yaw: f32, pitch: f32, fov: f32) {
+    let _ = std.hot.try_with_box_mut<Session, ()>(h) { s =>
+        s.g.cam.aspect = aspect
+        s.g.cam.shake = shake
+        s.g.cam.mode = mode
+        s.g.cam.free = v3(x, y, z)
+        s.g.cam.fyaw = yaw
+        s.g.cam.fpitch = pitch
+        s.g.cam.ffov = fov
+    }
+}
+/// How bright bursts of light may be, 0..1. Changes the picture only, never the fight.
+@export("lw_calm")
+pub fn lw_calm(h: u64, k: f32) { let _ = std.hot.try_with_box_mut<Session, ()>(h) { s => s.g.calm = sat(k) } }
+@export("lw_present")
+pub fn lw_present(h: u64) { let _ = std.hot.try_with_box_mut<Session, ()>(h) { s => s.g.present() } }
+
+/// 0 camera, 1 instances, 2 draws, 3 bones, 4 lights, 5 grid, 6 sprites, 7 decals, 8 hud, 9 sounds, 10 events. Sounds and events drain.
+@export("lw_read")
+pub fn lw_read(h: u64, what: u32, mut out: [f32]) -> u32 {
+    let n = std.hot.try_with_box_mut<Session, u32>(h) { s =>
+        let src: [f32] = match what {
+            0 => s.g.frame.cam.view_of(), 1 => s.g.frame.inst.view_of(), 2 => s.g.frame.draws.view_of(), 3 => s.g.frame.bones.view_of()
+            4 => s.g.frame.light_f.view_of(), 5 => s.g.frame.grid.view_of(), 6 => s.g.frame.sprite_f.view_of(), 7 => s.g.frame.decal_f.view_of()
+            8 => s.g.hud.view_of(), 9 => s.g.snd.view_of(), _ => s.g.ev.view_of()
+        }
+        let n = if src.len() < out.len() { src.len() } else { out.len() }
+        for i in 0..n { out[i] = src[i] }
+        if what == 9 { s.g.snd.clear() }
+        if what == 10 { s.g.ev.clear() }
+        n.to_u32()
+    }
+    n ?? 0
+}
+@export("lw_tape")
+pub fn lw_tape(h: u64, from: u32, mut out: [u32]) -> u32 {
+    let n = std.hot.try_with_box_mut<Session, u32>(h) { s =>
+        let n: u32 = 0
+        let k = from.to_u64()
+        while k < s.tape.len() && n.to_u64() < out.len() { out[n.to_u64()] = s.tape[k]; k += 1; n += 1 }
+        n
+    }
+    n ?? 0
+}
+/// Order-sensitive digest of gameplay state, for replay checks.
+pub fn Game.digest(g: Game) -> f32 {
+    let s: f32 = 0.0
+    for a in g.act { s = s * 0.75 + a.p.x * 1.7 + a.p.z * 0.9 + a.hp + a.yaw }
+    s + g.flow.score + g.shots.len().to_f32()
+}
+@export("lw_digest")
+pub fn lw_digest(h: u64) -> f32 { let r = std.hot.try_with_box_mut<Session, f32>(h) { s => s.g.digest() }; r ?? 0.0 }
+/// Name of mesh `i`, so the host can bind GLBs.
+@export("lw_mesh")
+pub fn lw_mesh(i: u32, mut out: [u8]) -> u32 {
+    let b = MESHES[i.to_u64()]
+    let n = if b.len() < out.len() { b.len() } else { out.len() }
+    for k in 0..n { out[k] = b.byte(k) }
+    n.to_u32()
+}
+/// Debug view of the cast: kind, state, x, z, hp, plan, tell, weapon per actor.
+@export("lw_cast")
+pub fn lw_cast(h: u64, mut out: [f32]) -> u32 {
+    let n = std.hot.try_with_box_mut<Session, u32>(h) { s =>
+        let n: u64 = 0
+        for a in s.g.act {
+            if n + 12 > out.len() { break }
+            out[n] = a.kind.to_f32()
+            out[n + 1] = (match a.st { St.Free => 0.0, St.Act => 1.0, St.Dodge => 2.0, St.Slide => 3.0, St.Dive => 4.0, St.Vault => 5.0, St.Hit => 6.0, St.Dazed => 7.0, St.Held => 8.0, St.Down => 9.0, St.Rise => 10.0, St.Dead => 11.0 })
+            out[n + 2] = a.p.x
+            out[n + 3] = a.p.z
+            out[n + 4] = a.hp
+            out[n + 5] = a.plan.to_f32()
+            out[n + 6] = a.tell
+            out[n + 7] = a.arm.to_f32()
+            out[n + 8] = a.yaw
+            out[n + 9] = a.act.to_f32()
+            out[n + 10] = a.mt
+            out[n + 11] = a.radius()
+            n += 12
+        }
+        n.to_u32()
+    }
+    n ?? 0
+}
+/// Debug geometry: 0 solids (x, z, half x, half z, yaw, top, flags), 1 route map (cells across, cell size, then metres to Vale per cell, -1 blocked).
+@export("lw_debug")
+pub fn lw_debug(h: u64, what: u32, mut out: [f32]) -> u32 {
+    let n = std.hot.try_with_box_mut<Session, u32>(h) { s =>
+        let n: u64 = 0
+        if what == 0 {
+            for q in s.g.solids.s {
+                if n + 7 > out.len() { break }
+                out[n] = q.c.x
+                out[n + 1] = q.c.z
+                out[n + 2] = q.hx
+                out[n + 3] = q.hz
+                out[n + 4] = q.yaw
+                out[n + 5] = q.top
+                out[n + 6] = q.flags.to_f32()
+                n += 7
+            }
+        } else {
+            out[0] = s.g.nav.nx.to_f32()
+            out[1] = s.g.nav.cell
+            n = 2
+            for i in 0..s.g.nav.dist.len() {
+                if n >= out.len() { break }
+                out[n] = if s.g.nav.blocked[i] { -1.0 } else { fmin(s.g.nav.dist[i].to_f32() * s.g.nav.cell / 5.0, 999.0) }
+                n += 1
+            }
+        }
+        n.to_u32()
+    }
+    n ?? 0
+}

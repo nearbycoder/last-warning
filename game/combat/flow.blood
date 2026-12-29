@@ -1,0 +1,182 @@
+/// Momentum. Variety raises it, repetition stalls it, damage breaks it. The last six things you did are the
+/// choreography; each tag is worth less for every copy of itself still in that window.
+namespace lw
+
+pub const T_SHOT: u32 = 0
+pub const T_HEADSHOT: u32 = 1
+pub const T_POINT_BLANK: u32 = 2
+pub const T_STRIKE: u32 = 3
+pub const T_KICK: u32 = 4
+pub const T_SWEEP: u32 = 5
+pub const T_FLYING: u32 = 6
+pub const T_COUNTER: u32 = 7
+pub const T_DISARM: u32 = 8
+pub const T_THROW: u32 = 9
+pub const T_FINISHER: u32 = 10
+pub const T_DODGE: u32 = 11
+pub const T_PERFECT: u32 = 12
+pub const T_SLIDE_SHOT: u32 = 13
+pub const T_AIR_SHOT: u32 = 14
+pub const T_VAULT: u32 = 15
+pub const T_PICKUP: u32 = 16
+pub const T_BLADE: u32 = 17
+pub const T_HURL: u32 = 18
+pub const T_CRASH: u32 = 19
+pub const T_GLASS: u32 = 20
+pub const T_CHANDELIER: u32 = 21
+pub const T_BLAST: u32 = 22
+pub const T_FURNITURE: u32 = 23
+pub const T_BOWLING: u32 = 24
+pub const T_BLACKOUT: u32 = 25
+pub const T_DEFLECT: u32 = 26
+pub const T_CHARGE: u32 = 27
+pub const T_DOUBLE: u32 = 28
+pub const T_LAST: u32 = 29
+pub const T_COUNT: u64 = 30
+
+/// Base worth of each tag, before novelty and multiplier.
+const WORTH: [f32; 30] = [
+    3.0, 9.0, 7.0, 5.0, 6.0, 10.0, 12.0, 14.0, 12.0, 13.0, 18.0, 2.0, 14.0, 9.0, 11.0, 6.0, 4.0, 8.0, 12.0, 11.0,
+    8.0, 22.0, 20.0, 10.0, 15.0, 10.0, 12.0, 10.0, 14.0, 20.0
+]
+
+@derive(Copy)
+pub struct Flow {
+    pub m: f32 = 0.0
+    pub rank: u32 = 0
+    pub quiet: f32 = 0.0
+    pub recent: [u32; 6] = [99; 6]
+    pub combo: u32 = 0
+    pub combo_t: f32 = 0.0
+    pub best: u32 = 0
+    pub score: f32 = 0.0
+    pub used: [u32; 30] = [0; 30]
+    pub kills: u32 = 0
+    pub fired: u32 = 0
+    pub landed: u32 = 0
+    pub taken: f32 = 0.0
+    pub hits: u32 = 0
+    pub perfect: u32 = 0
+    pub finishers: u32 = 0
+    pub env: u32 = 0
+    pub counters: u32 = 0
+    pub held: f32 = 0.0
+    pub last_kill: f32 = -9.0
+    pub breaks: u32 = 0
+    pub time: f32 = 0.0
+    pub peak: u32 = 0
+}
+
+pub fn Flow.mult(f: Flow) -> f32 { 1.0 + f.rank.to_f32() * 0.75 }
+fn Flow.novelty(f: Flow, tag: u32) -> f32 {
+    let n: f32 = 0.0
+    for r in f.recent { if r == tag { n += 1.0 } }
+    1.0 / (1.0 + n * 1.3)
+}
+/// How many different things are in the window, 0..1.
+pub fn Flow.variety(f: Flow) -> f32 {
+    let n: f32 = 0.0
+    for i in 0..6 {
+        if f.recent[i] == 99 { continue }
+        let dup = false
+        for j in 0..i { if f.recent[j] == f.recent[i] { dup = true } }
+        if !dup { n += 1.0 }
+    }
+    n / 6.0
+}
+fn rank_of(m: f32) -> u32 { if m >= 88.0 { 4 } else if m >= 66.0 { 3 } else if m >= 42.0 { 2 } else if m >= 18.0 { 1 } else { 0 } }
+
+/// Record one piece of choreography.
+pub fn Game.tag(mut g: Game, tag: u32, at: V3) {
+    let f = g.flow
+    let nov = f.novelty(tag)
+    let worth = WORTH[tag.to_u64()]
+    let pts = worth * 10.0 * nov * f.mult()
+    for i in 0..5 { f.recent[5 - i] = f.recent[4 - i] }
+    f.recent[0] = tag
+    f.used[tag.to_u64()] += 1
+    f.m = fmin(f.m + worth * nov * (1.0 - f.m * 0.0045), 100.0)
+    f.quiet = 0.0
+    f.combo += 1
+    f.combo_t = 3.4
+    if f.combo > f.best { f.best = f.combo }
+    f.score += pts
+    let r = rank_of(f.m)
+    if r > f.rank {
+        f.rank = r
+        if r > f.peak { f.peak = r }
+        g.play(S_RANK, g.act[0].p, 0.8, 0.84 + r.to_f32() * 0.12)
+        g.flow = f
+        g.tell_ui(U_RANK, r.to_f32(), 0.0, 0.0)
+        g.cam.pulse = 1.0
+    }
+    g.flow = f
+    g.focus = fmin(g.focus + worth * nov * 0.55, 100.0)
+    g.tell_ui(U_TAG, tag.to_f32(), pts, nov)
+    let _ = at
+}
+
+pub fn Game.break_flow(mut g: Game, amount: f32) {
+    let f = g.flow
+    f.m = fmax(f.m - amount, 0.0)
+    f.rank = if rank_of(f.m) < f.rank { rank_of(f.m) } else { f.rank }
+    if f.combo > 4 { g.tell_ui(U_CHAIN_END, f.combo.to_f32(), 1.0, 0.0) }
+    f.combo = 0
+    f.breaks += 1
+    g.flow = f
+}
+
+pub fn Game.step_flow(mut g: Game) {
+    let f = g.flow
+    f.quiet += g.dt
+    f.time += g.rdt
+    if f.quiet > 2.4 { f.m = fmax(f.m - (5.0 + f.m * 0.09) * g.dt, 0.0) }
+    // A rank holds until the meter falls well below it.
+    if f.rank > 0 && f.m < [0.0_f32, 12.0, 34.0, 56.0, 78.0][f.rank.to_u64()] { f.rank -= 1 }
+    if f.rank >= 2 { f.held += g.rdt }
+    if f.combo > 0 && g.story.fighting {
+        f.combo_t -= g.dt
+        if f.combo_t <= 0.0 {
+            if f.combo > 4 { g.tell_ui(U_CHAIN_END, f.combo.to_f32(), 0.0, 0.0) }
+            f.combo = 0
+            f.breaks += 1
+        }
+    }
+    g.flow = f
+}
+
+/// D C B A S S+ Legendary, 0..6. Each axis is 0..1; the letter comes from their weighted sum.
+@derive(Copy)
+pub struct Grade { pub style: f32, pub tempo: f32, pub grace: f32, pub aim: f32, pub flow: f32, pub total: f32, pub letter: u32 }
+pub fn Flow.grade(f: Flow, par: f32) -> Grade {
+    let kinds: f32 = 0.0
+    for u in f.used { if u > 0 { kinds += 1.0 } }
+    let style = sat(kinds / 20.0)
+    let tempo = sat(1.35 - 0.6 * f.time / fmax(par, 1.0))
+    let grace = sat(1.0 - f.taken / 220.0)
+    let aim = if f.fired == 0 { 0.8 } else { sat(f.landed.to_f32() / f.fired.to_f32() * 1.45) }
+    let flow = sat(f.held / fmax(f.time * 0.55, 1.0)) * 0.6 + sat(f.best.to_f32() / 60.0) * 0.4
+    let total = style * 0.26 + tempo * 0.16 + grace * 0.22 + aim * 0.10 + flow * 0.26
+    let letter: u32 = if total >= 0.93 && f.hits <= 2 { 6 } else if total >= 0.86 { 5 } else if total >= 0.77 { 4 } else if total >= 0.65 { 3 } else if total >= 0.52 { 2 } else if total >= 0.38 { 1 } else { 0 }
+    Grade { style, tempo, grace, aim, flow, total, letter }
+}
+
+test "novelty rewards variety over repetition" {
+    let same = Flow {}
+    let mixed = Flow {}
+    for i in 0..6 {
+        for j in 0..5 { same.recent[5 - j] = same.recent[4 - j]; mixed.recent[5 - j] = mixed.recent[4 - j] }
+        same.recent[0] = T_SHOT
+        mixed.recent[0] = i.to_u32()
+    }
+    assert same.novelty(T_SHOT) < 0.2
+    assert mixed.novelty(T_FINISHER) == 1.0
+    assert mixed.variety() == 1.0 && same.variety() < 0.2
+}
+test "a clean varied run is legendary and an empty one is a D" {
+    let f = Flow { held: 200.0, best: 80, time: 240.0, fired: 100, landed: 90 }
+    for i in 0..24 { f.used[i] = 2 }
+    assert f.grade(300.0).letter == 6
+    let bad = Flow { taken: 400.0, hits: 30, time: 900.0, fired: 100, landed: 10 }
+    assert bad.grade(300.0).letter == 0
+}

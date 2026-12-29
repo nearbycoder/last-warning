@@ -1,0 +1,64 @@
+/// A competent, showy player. Drives the attract mode and proves in tests that the encounter can be won.
+namespace lw
+
+/// `plain` plays like someone new: shoots at what is near, mashes strike up close, dodges on a timer.
+pub fn Game.bot(mut g: Game, plain: bool) -> Input {
+    let a = g.act[0]
+    let r = Input { b: B_PAD }
+    if a.st == St.Dead || g.story.over { return r }
+    let t = g.tick
+    let near: i32 = -1
+    let nd: f32 = 1.0e9
+    let boss: bool = false
+    for k in 1..g.act.len() {
+        let e = g.act[k]
+        if !e.alive() || e.st == St.Down { continue }
+        let d = e.p.dist2(a.p) + (if g.solids.sees(v3(a.p.x, 1.3, a.p.z), v3(e.p.x, 1.3, e.p.z)) { 0.0 } else { 9.0 }) - (if e.st == St.Dazed { 5.0 } else { 0.0 })
+        if d < nd { nd = d; near = k.to_i32(); boss = e.kind == K_MAITRE }
+    }
+    if near < 0 {
+        // Walk to the next room.
+        let goal = match g.story.stage { G_STREET => v3(8.0, 0.0, 32.4), G_FOYER => v3(8.0, 0.0, 25.5), G_HALL => if a.p.x < 15.4 { v3(17.2, 0.0, 25.0) } else { v3(22.0, 0.0, 22.8) }, _ => v3(30.0, 0.0, 20.0) }
+        let u = g.route_to(goal)
+        if goal.dist2(a.p) > 0.5 { r.mx = u.x; r.my = u.z; r.ax = u.x; r.ay = u.z }
+        return r
+    }
+    let e = g.act[near.to_u64()]
+    let to = e.p.sub(a.p)
+    let u = to.unit2()
+    let d = to.len2()
+    r.ax = u.x
+    r.ay = u.z
+    let side: f32 = if (t / 190) % 2 == 0 { 1.0 } else { -1.0 }
+    let m = v3(u.z * side, 0.0, 0.0 - u.x * side)
+    let gun = is_gun(a.arm) && (a.ammo > 0 || a.mags > 0)
+    let sees = g.solids.sees(v3(a.p.x, 1.3, a.p.z), v3(e.p.x, 1.3, e.p.z))
+    let want: f32 = if e.st == St.Dazed || !gun { 1.2 } else if boss { 4.0 } else { 4.6 }
+    let clear = !g.solids.ray(v3(a.p.x, 0.5, a.p.z), u, fmax(d - 0.6, 0.0), F_WALK).hit
+    if !sees || d > want && !clear { m = g.route_to(e.p) } else if d > want + 0.6 { m = m.mul(0.4).add(u) } else if d < want - 1.0 { m = m.sub(u.mul(0.7)) }
+    // Incoming.
+    let danger = false
+    for s in g.shots { if !s.mine { let q = a.p.sub(s.p); let c = q.dot(s.d); if c > 0.0 && c < 2.6 && q.sub(s.d.mul(c)).len2() < 0.6 { danger = true; m = v3(s.d.z * side, 0.0, 0.0 - s.d.x * side) } } }
+    for k in 1..g.act.len() {
+        let f = g.act[k]
+        if f.plan >= 2 && f.tell > 0.0 && f.tell < 0.30 && f.p.dist2(a.p) < 3.0 { r.b |= B_STRIKE }
+        if f.plan == 3 && f.tell > 0.0 && f.tell < 0.16 && f.p.dist2(a.p) >= 3.0 { danger = true }
+    }
+    if plain { danger = t % 170 == 0 && d < 7.0; r.b &= ~B_STRIKE }
+    if danger && (plain || t % 7 == 0) { r.b |= if (t / 60) % 3 == 0 { B_SLIDE } else { B_DODGE } }
+    if r.b & B_STRIKE == 0 {
+        if d < 2.5 && t % (if plain { 38 } else { 5 }) == 0 { r.b |= if (t / 100) % 4 == 3 { B_GRAB } else { B_STRIKE } }
+        else if gun && sees && d < 13.0 { if (arm_of(a.arm).auto && a.ammo > 0) || t % (if plain { 34 } else { 14 }) == 0 { r.b |= B_FIRE; if plain { let w = u.yaw((t.to_f32() * 0.37).sin() * 0.16); r.ax = w.x; r.ay = w.z } } }
+        else if !is_gun(a.arm) && a.arm != A_NONE && d < 9.0 && t % 30 == 0 { r.b |= B_GRAB }
+    } else if t % 2 == 0 { r.b &= ~B_STRIKE }
+    if !gun && t % 24 == 0 { r.b |= B_USE }
+    if g.focus > 70.0 && g.alive_foes() > 2 && !g.focus_on && t % 60 == 0 { r.b |= B_FOCUS }
+    let l = m.len2()
+    if l > 0.01 { r.mx = m.x / l; r.my = m.z / l }
+    r
+}
+/// Steer along the shortest walkable route.
+fn Game.route_to(mut g: Game, goal: V3) -> V3 {
+    if g.tick % 15 == 0 || g.route.dist[g.route.index(g.act[0].p)] >= NAV_FAR { for i in 0..g.nav.blocked.len() { g.route.blocked[i] = g.nav.blocked[i] }; g.route.flood(goal, g.solids) }
+    g.route.steer(g.act[0].p, -1, 1.0, g.solids)
+}

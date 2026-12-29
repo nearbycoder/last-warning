@@ -1,0 +1,101 @@
+/// Vector, matrix and scalar maths. Everything is f32 and pure Blood, so results are bit-identical on every
+/// machine, which is what makes input-only replays possible.
+namespace lw
+
+@derive(Copy)
+pub struct V3 { pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0 }
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline pub fn V3.mul(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+@inline pub fn V3.len(a: V3) -> f32 { a.dot(a).sqrt() }
+@inline pub fn V3.lerp(a: V3, b: V3, t: f32) -> V3 { v3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t) }
+@inline pub fn V3.unit(a: V3) -> V3 { let d = a.len(); if d > 0.000001 { a.mul(1.0 / d) } else { v3(0.0, 0.0, 1.0) } }
+/// Horizontal (XZ) helpers: most gameplay happens on the floor plane.
+@inline pub fn V3.flat(a: V3) -> V3 { v3(a.x, 0.0, a.z) }
+@inline pub fn V3.len2(a: V3) -> f32 { (a.x * a.x + a.z * a.z).sqrt() }
+@inline pub fn V3.dist2(a: V3, b: V3) -> f32 { a.sub(b).len2() }
+@inline pub fn V3.unit2(a: V3) -> V3 { let d = a.len2(); if d > 0.000001 { v3(a.x / d, 0.0, a.z / d) } else { v3(0.0, 0.0, 0.0) } }
+/// Rotate about +Y. Yaw 0 faces +Z; positive yaw turns toward +X.
+@inline pub fn V3.yaw(a: V3, r: f32) -> V3 {
+    let (s, c) = r.sin_cos()
+    v3(a.x * c + a.z * s, a.y, a.z * c - a.x * s)
+}
+@inline pub fn dir(yaw: f32) -> V3 { let (s, c) = yaw.sin_cos(); v3(s, 0.0, c) }
+@inline pub fn V3.heading(a: V3) -> f32 { std.f32.atan2(a.x, a.z) }
+
+@inline pub fn sat(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+@inline pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+@inline pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline pub fn ramp(a: f32, b: f32, x: f32) -> f32 { let t = sat((x - a) / (b - a)); t * t * (3.0 - 2.0 * t) }
+@inline pub fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline pub fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+/// Frame-rate independent approach factor: `x += (goal - x) * ease(rate, dt)`.
+@inline pub fn ease(rate: f32, dt: f32) -> f32 { 1.0 - (0.0 - rate * dt).exp() }
+
+/// Wrap to (-PI, PI].
+pub fn wrap(a: f32) -> f32 {
+    let t = a - std.f32.TAU * ((a + std.f32.PI) / std.f32.TAU).floor()
+    if t <= 0.0 - std.f32.PI { t + std.f32.TAU } else { t }
+}
+pub fn turn(from: f32, to: f32, k: f32) -> f32 { wrap(from + wrap(to - from) * k) }
+pub fn turn_max(from: f32, to: f32, step: f32) -> f32 { wrap(from + clamp(wrap(to - from), 0.0 - step, step)) }
+
+/// Rigid or affine transform: three basis columns and an origin.
+@derive(Copy)
+pub struct Mat {
+    pub x: V3 = V3 { x: 1.0 }
+    pub y: V3 = V3 { y: 1.0 }
+    pub z: V3 = V3 { z: 1.0 }
+    pub o: V3 = V3 {}
+}
+@inline pub fn Mat.vec(m: Mat, v: V3) -> V3 {
+    v3(m.x.x * v.x + m.y.x * v.y + m.z.x * v.z, m.x.y * v.x + m.y.y * v.y + m.z.y * v.z, m.x.z * v.x + m.y.z * v.y + m.z.z * v.z)
+}
+@inline pub fn Mat.point(m: Mat, v: V3) -> V3 { m.vec(v).add(m.o) }
+pub fn Mat.mul(a: Mat, b: Mat) -> Mat { Mat { x: a.vec(b.x), y: a.vec(b.y), z: a.vec(b.z), o: a.point(b.o) } }
+pub fn Mat.scale(m: Mat, sx: f32, sy: f32, sz: f32) -> Mat { Mat { x: m.x.mul(sx), y: m.y.mul(sy), z: m.z.mul(sz), o: m.o } }
+pub fn Mat.at(m: Mat, o: V3) -> Mat { Mat { o, ..m } }
+
+pub fn place(o: V3, yaw: f32) -> Mat {
+    let (s, c) = yaw.sin_cos()
+    Mat { x: v3(c, 0.0, 0.0 - s), y: v3(0.0, 1.0, 0.0), z: v3(s, 0.0, c), o }
+}
+/// Yaw (Y), then pitch (X), then roll (Z), applied right to left.
+pub fn euler(pitch: f32, yaw: f32, roll: f32) -> Mat {
+    let (sp, cp) = pitch.sin_cos()
+    let (sr, cr) = roll.sin_cos()
+    let rx = Mat { x: v3(1.0, 0.0, 0.0), y: v3(0.0, cp, sp), z: v3(0.0, 0.0 - sp, cp) }
+    let rz = Mat { x: v3(cr, sr, 0.0), y: v3(0.0 - sr, cr, 0.0), z: v3(0.0, 0.0, 1.0) }
+    place(v3(0.0, 0.0, 0.0), yaw).mul(rx).mul(rz)
+}
+/// Orthonormal frame with +Z along `fwd` and +Y as close to `up` as possible.
+pub fn frame(fwd: V3, up: V3) -> Mat {
+    let z = fwd.unit()
+    let x = up.cross(z)
+    let xl = x.len()
+    let x1 = if xl > 0.0001 { x.mul(1.0 / xl) } else { v3(1.0, 0.0, 0.0) }
+    Mat { x: x1, y: z.cross(x1), z }
+}
+/// Transpose of the rotation part.
+pub fn Mat.flip(m: Mat) -> Mat { Mat { x: v3(m.x.x, m.y.x, m.z.x), y: v3(m.x.y, m.y.y, m.z.y), z: v3(m.x.z, m.y.z, m.z.z) } }
+
+/// Deterministic PCG-style generator.
+@derive(Copy)
+pub struct Rng { pub s: u64 = 0x853c49e6748fea9b }
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> u32 {
+    let old = r.s
+    r.s = old * 6364136223846793005 + 1442695040888963407
+    let x = (((old >> 18) ^ old) >> 27).to_u32()
+    let rot = (old >> 59).to_u32()
+    x.rotate_right(rot)
+}
+pub fn Rng.f(mut r: Rng) -> f32 { (r.next() >> 8).to_f32() / 16777216.0 }
+pub fn Rng.range(mut r: Rng, a: f32, b: f32) -> f32 { a + (b - a) * r.f() }
+pub fn Rng.pick(mut r: Rng, n: u32) -> u32 { if n == 0 { 0 } else { r.next() % n } }
+pub fn Rng.chance(mut r: Rng, p: f32) -> bool { r.f() < p }
+pub fn Rng.ball(mut r: Rng) -> V3 { v3(r.range(-1.0, 1.0), r.range(-1.0, 1.0), r.range(-1.0, 1.0)) }

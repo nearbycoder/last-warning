@@ -1,0 +1,134 @@
+/// Whole-game checks. Each of the first four is a bug that shipped in a build once.
+namespace lw
+
+fn room(stage: u32, seed: u32) -> Game { new_game(Options { seed, mode: 0, level: 1, cinema: true, hz: 120.0 }, stage) }
+fn still(b: u32) -> Input { Input { b: b | B_PAD, ax: 0.0, ay: -1.0 } }
+
+test "nobody can be squeezed through a wall" {
+    let g = room(G_FOYER, 3)
+    // A plant stands close enough to the south wall to pinch someone against it.
+    let from = v3(14.0, 0.0, 29.55)
+    for i in 0..24 {
+        let d = dir(i.to_f32() * 0.2618).mul(0.6)
+        let r = g.solids.slide_to(from, from.add(d), 0.32)
+        assert r.at.z < 30.0
+        assert r.at.x < 15.0
+    }
+}
+test "vaulting never leaves the building" {
+    let g = room(G_ENDLESS, 1)
+    // Run at the booths along the low south wall from every angle a player might.
+    for i in 0..27 {
+        g.act[0].st = St.Free
+        g.act[0].p = v3(24.9 + (i % 9).to_f32() * 0.42, 0.0, 29.2)
+        let d = dir((i / 9).to_f32() * 0.5 - 0.5)
+        for t in 0..110 {
+            g.act[0].hp = 100.0
+            g.step(Input { mx: d.x, my: d.z, ax: d.x, ay: d.z, b: B_PAD | (if t == 12 { B_SLIDE } else if t == 60 { B_DODGE } else { 0 }) })
+            assert g.act[0].p.z < 32.0
+        }
+    }
+}
+test "routes reach someone tucked against furniture" {
+    let g = room(G_HALL, 1)
+    let open = v3(31.0, 0.0, 20.0)
+    let tried: u32 = 0
+    // Every spot a body fits, whose map cell still counts as furniture.
+    for j in 0..88 { for i in 0..112 {
+        let p = v3(16.2 + i.to_f32() * 0.25, 0.0, 9.6 + j.to_f32() * 0.25)
+        if (i + j) % 3 != 0 || !g.nav.blocked[g.nav.index(p)] || g.solids.push_out(v3(p.x, 0.1, p.z), 0.26, false).hit { continue }
+        tried += 1
+        g.nav.flood(p, g.solids)
+        assert g.nav.metres(open) < 60.0
+        assert g.nav.steer(open, -1, 1.0, g.solids).len2() > 0.5
+    } }
+    assert tried > 5
+}
+test "holding the trigger on an empty gun reloads it" {
+    let g = room(G_STREET, 1)
+    g.act[0].ammo = 1
+    for _ in 0..220 { g.step(still(B_FIRE)); g.act[0].hp = 100.0 }
+    assert g.act[0].mags == 2
+}
+test "the same inputs always make the same fight, whoever is listening" {
+    let a = room(G_ENDLESS, 9)
+    let b = room(G_ENDLESS, 9)
+    for t in 0..1000 {
+        let i = a.bot(false)
+        a.step(i)
+        b.step(i)
+        // One host drains sounds and draws; the other never looks.
+        if t % 120 == 0 { a.present() }
+        if t % 2 == 0 { a.snd.clear(); a.ev.clear() }
+    }
+    assert a.digest() == b.digest()
+    assert a.vis.s == b.vis.s
+    assert a.rng.s == b.rng.s
+}
+test "the contract can be won" {
+    let g = room(G_STREET, 2)
+    let t: u32 = 0
+    while t < 120 * 240 && !g.story.over && g.act[0].st != St.Dead { let i = g.bot(false); g.step(i); g.snd.clear(); g.ev.clear(); t += 1 }
+    assert g.story.won
+}
+test "a floor full of bodies still leaves room to draw everyone alive" {
+    let g = room(G_ENDLESS, 1)
+    let at = g.act[0].p
+    for i in 0..150 { let k = g.spawn(K_ENFORCER, A_NONE, at.x + (i % 10).to_f32() * 0.1, at.z, true); g.act[k].st = St.Dead }
+    for i in 0..10 { let _ = g.spawn(K_RUNNER, A_NONE, at.x + i.to_f32() * 0.1, at.z, true) }
+    g.present()
+    // Twelve numbers a bone, twenty bones a body. The renderer has room for 96 bodies.
+    assert g.frame.bones.len() / 240 == 51
+}
+test "a daily contract sends everyone the same waves" {
+    // Two people play the same day very differently: one fights, the other only watches the bodies pile up.
+    let day = Options { seed: 20261229, mode: 5, level: 1, cinema: true, hz: 120.0 }
+    let a = new_game(day, G_ENDLESS)
+    let b = new_game(Options { hz: 75.0, ..day }, G_ENDLESS)
+    let one: Vec<u32> = Vec.new()
+    let two: Vec<u32> = Vec.new()
+    for _ in 0..120 * 90 {
+        if a.story.wave >= 5 { break }
+        let was = a.act.len()
+        let i = a.bot(false)
+        a.step(i)
+        a.act[0].hp = 100.0
+        a.snd.clear()
+        a.ev.clear()
+        for k in was..a.act.len() { one.push(a.act[k].kind * 100 + a.act[k].arm) }
+    }
+    for _ in 0..75 * 90 {
+        if b.story.wave >= 5 { break }
+        let was = b.act.len()
+        b.step(Input { b: B_PAD })
+        b.act[0].hp = 100.0
+        b.snd.clear()
+        b.ev.clear()
+        for k in 1..was { if b.act[k].alive() && b.act[k].t > 0.4 { b.kill(k, Hurt { dmg: 999.0, stag: 0.0, d: v3(0.0, 0.0, 1.0), knock: 1.0, tag: T_SHOT, mine: false }) } }
+        for k in was..b.act.len() { two.push(b.act[k].kind * 100 + b.act[k].arm) }
+    }
+    assert a.story.wave == 5 && b.story.wave == 5
+    assert one.len() == two.len()
+    for i in 0..one.len() { assert one[i] == two[i] }
+}
+test "standing still gets you killed" {
+    let g = room(G_HALL2, 4)
+    let t: u32 = 0
+    while t < 120 * 60 && g.act[0].st != St.Dead { g.step(Input { b: B_PAD }); g.snd.clear(); g.ev.clear(); t += 1 }
+    assert g.act[0].st == St.Dead
+}
+test "limbs keep their length in every frame of every move" {
+    let g = room(G_STREET, 1)
+    let at = Mat { x: v3(1.0, 0.0, 0.0), y: v3(0.0, 1.0, 0.0), z: v3(0.0, 0.0, 1.0), o: V3 {} }
+    let rest = g.rig.solve(at, guard())
+    for m in 1..g.lib.v.len() {
+        let dur = g.lib.v[m].dur
+        for k in 0..12 {
+            let b = g.rig.solve(at, g.lib.sample(m.to_u32(), dur * k.to_f32() / 12.0))
+            for j in b.j { assert j.len() < 3.0 }
+            let arm = b.j[skel.HAND_R].sub(b.j[skel.HAND_R - 1]).len()
+            let was = rest.j[skel.HAND_R].sub(rest.j[skel.HAND_R - 1]).len()
+            assert (arm - was).abs() < 0.02
+        }
+    }
+}

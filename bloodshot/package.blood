@@ -1,0 +1,12 @@
+/// Last Warning asset source: every character, weapon and prop is sculpted in Blood with Bloodshot's
+/// geometry layer and exported as one GLB library. tools/assets.sh builds and runs it.
+Package {
+    name: "lw_assets"
+    src: "."
+    entry: "lw_assets.main"
+    caps: [.Fs, .Process, .Clock, .Env, .Stdio, .Net, .Scheduler]
+    deps: [
+        Dep { name: "bloodshot", caps: [.Fs, .Process, .Clock, .Env, .Stdio, .Net, .Scheduler], allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,6 @@
+/// The reusable half: maths, animation, physics, navigation, particles and frame building.
+Package {
+    name: "engine"
+    src: "."
+    caps: []
+}

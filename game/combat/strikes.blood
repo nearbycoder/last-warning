@@ -1,0 +1,390 @@
+/// Contextual martial arts. One button; what comes out depends on what Vale and the target are doing.
+namespace lw
+
+@derive(Copy)
+struct Blow { dmg: f32, stag: f32, knock: f32, tag: u32, sound: u32 }
+fn blow_of(v: u32) -> Blow {
+    match v {
+        V_JAB => Blow { dmg: 11.0, stag: 16.0, knock: 0.8, tag: T_STRIKE, sound: S_PUNCH }
+        V_CROSS => Blow { dmg: 14.0, stag: 20.0, knock: 1.2, tag: T_STRIKE, sound: S_PUNCH }
+        V_HOOK => Blow { dmg: 14.0, stag: 20.0, knock: 1.2, tag: T_STRIKE, sound: S_PUNCH }
+        V_ELBOW => Blow { dmg: 18.0, stag: 26.0, knock: 1.4, tag: T_STRIKE, sound: S_PUNCH }
+        V_UPPERCUT => Blow { dmg: 22.0, stag: 40.0, knock: 3.0, tag: T_STRIKE, sound: S_KICK }
+        V_ROUNDHOUSE => Blow { dmg: 24.0, stag: 36.0, knock: 3.0, tag: T_KICK, sound: S_KICK }
+        V_BACKKICK => Blow { dmg: 30.0, stag: 50.0, knock: 5.6, tag: T_KICK, sound: S_KICK }
+        V_AXE => Blow { dmg: 30.0, stag: 60.0, knock: 3.2, tag: T_KICK, sound: S_KICK }
+        V_PUSHKICK => Blow { dmg: 14.0, stag: 30.0, knock: 4.4, tag: T_KICK, sound: S_KICK }
+        V_SWEEP => Blow { dmg: 14.0, stag: 40.0, knock: 4.1, tag: T_SWEEP, sound: S_KICK }
+        V_KNEE => Blow { dmg: 32.0, stag: 60.0, knock: 4.6, tag: T_FLYING, sound: S_KICK }
+        V_SHOULDER => Blow { dmg: 22.0, stag: 50.0, knock: 5.4, tag: T_CHARGE, sound: S_KICK }
+        V_PALM => Blow { dmg: 26.0, stag: 90.0, knock: 2.0, tag: T_COUNTER, sound: S_KICK }
+        V_WHIP => Blow { dmg: 20.0, stag: 32.0, knock: 1.6, tag: T_STRIKE, sound: S_PUNCH }
+        V_SWING_A => Blow { dmg: 30.0, stag: 28.0, knock: 1.8, tag: T_BLADE, sound: S_BLADE }
+        V_SWING_B => Blow { dmg: 30.0, stag: 28.0, knock: 1.8, tag: T_BLADE, sound: S_BLADE }
+        V_SWING_C => Blow { dmg: 46.0, stag: 55.0, knock: 3.6, tag: T_BLADE, sound: S_BLADE }
+        _ => Blow { dmg: 10.0, stag: 12.0, knock: 1.0, tag: T_STRIKE, sound: S_PUNCH }
+    }
+}
+
+const FIST: [u32; 6] = [1, 2, 42, 4, 6, 5]
+const GUNHAND: [u32; 5] = [3, 14, 4, 44, 5]
+const STEEL: [u32; 3] = [27, 28, 29]
+
+/// Best target for a strike: close, and roughly where the player is pointing or moving.
+pub fn Game.pick_foe(g: Game, reach: f32, any: bool) -> i32 {
+    let a = g.act[0]
+    let mv = v3(g.inp.mx, 0.0, g.inp.my).unit2()
+    let best: i32 = -1
+    let bs: f32 = 1.0e9
+    for k in 1..g.act.len() {
+        let e = g.act[k]
+        if !e.alive() || (e.st == St.Down && !any) || e.st == St.Held { continue }
+        let to = e.p.sub(a.p)
+        let d = to.len2()
+        if d > reach { continue }
+        let n = to.unit2()
+        let face = fmax(n.dot(a.aim), n.dot(mv) * 0.9)
+        if face < 0.15 && d > 1.4 { continue }
+        let s = d - face * 1.5 - (if e.st == St.Dazed { 0.7 } else { 0.0 })
+        if s < bs && g.solids.sees(v3(a.p.x, 1.2, a.p.z), v3(e.p.x, 1.2, e.p.z)) { bs = s; best = k.to_i32() }
+    }
+    best
+}
+
+/// An enemy whose melee attack is about to land on Vale.
+fn Game.threat(g: Game) -> i32 {
+    for k in 1..g.act.len() {
+        let e = g.act[k]
+        if e.plan < 2 || e.tell <= 0.0 || e.tell > 0.42 { continue }
+        if e.p.dist2(g.act[0].p) < 3.2 { return k.to_i32() }
+    }
+    -1
+}
+
+pub fn Game.strike(mut g: Game) -> bool {
+    let a = g.act[0]
+    let th = g.threat()
+    if th >= 0 { g.counter(th.to_u64()); return true }
+    let grip = arm_of(a.arm).grip
+    let far = a.v.len2() > 4.6 || a.st == St.Dodge || a.st == St.Dive
+    let k = g.pick_foe(if far { 3.7 } else { 2.7 }, false)
+    if k >= 0 && g.act[k.to_u64()].st == St.Dazed && a.st != St.Slide { g.finish(k.to_u64()); return true }
+    let v: u32 = 0
+    let airborne = g.since_vault < 0.35
+    if a.st == St.Slide { v = V_SWEEP }
+    else if a.st == St.Dodge || a.st == St.Dive || airborne { v = V_KNEE }
+    else {
+        let gap = if k >= 0 { g.act[k.to_u64()].p.dist2(a.p) } else { 0.0 }
+        if grip != Grip.Blade && gap > 2.2 && a.v.len2() > 4.6 { v = if g.chain % 2 == 0 { V_SHOULDER } else { V_KNEE } }
+        else {
+            if g.chain_t <= 0.0 { g.chain = 0 }
+            let c = g.chain.to_u64()
+            v = match grip { Grip.Blade => STEEL[c % 3], Grip.Fists | Grip.Item => FIST[c % 6], _ => GUNHAND[c % 5] }
+            // Walls and furniture nearby turn the finisher of a string into a push.
+            if v == V_BACKKICK && k >= 0 && gap < 1.0 { v = V_PUSHKICK }
+        }
+    }
+    g.chain += 1
+    g.chain_t = 1.1
+    let m = v.to_u64()
+    let hit = g.lib.v[m].hit
+    let slide_v = a.v
+    g.act[0].start(St.Act, v, 0.045)
+    g.act[0].foe = k
+    if k >= 0 {
+        let e = g.act[k.to_u64()]
+        let d = e.p.sub(a.p).unit2()
+        g.act[0].yaw = d.heading()
+        let stand = 0.92 * e.scale
+        let gap = e.p.dist2(a.p)
+        if gap > stand { g.act[0].warp(e.p.sub(d.mul(stand)), hit * 0.92) }
+        else { g.act[0].v = V3 {} }
+    } else {
+        let d = if v3(g.inp.mx, 0.0, g.inp.my).len2() > 0.3 && a.st != St.Free { v3(g.inp.mx, 0.0, g.inp.my).unit2() } else { a.aim }
+        g.act[0].yaw = d.heading()
+        g.act[0].warp(a.p.add(d.mul(g.lib.v[m].adv)), hit + 0.05)
+    }
+    let _ = slide_v
+    g.play(S_SWISH, a.p, 0.5, if v == V_JAB { 1.3 } else { 0.95 })
+    true
+}
+
+/// The frame a strike connects.
+pub fn Game.connect(mut g: Game) {
+    let a = g.act[0]
+    let b = blow_of(a.act)
+    let face = dir(a.yaw)
+    let arm = arm_of(a.arm)
+    let blade = a.act == V_SWING_A || a.act == V_SWING_B || a.act == V_SWING_C
+    let reach: f32 = if blade { 2.0 } else if a.act == V_SWEEP { 1.7 } else { 1.45 }
+    let wide: f32 = if blade || a.act == V_SWEEP || a.act == V_ROUNDHOUSE { -0.1 } else { 0.35 }
+    let n: u32 = 0
+    for k in 1..g.act.len() {
+        let e = g.act[k]
+        if !e.up() { continue }
+        let to = e.p.sub(a.p)
+        let d = to.len2()
+        let u = to.unit2()
+        if k.to_i32() != a.foe && (d > reach || u.dot(face) < wide) { continue }
+        if d > reach + 0.5 { continue }
+        // A raised shield shrugs off light blows from the front; kicks still move it.
+        if e.kind == K_WARDEN && e.guard > 0.0 && u.dot(dir(e.yaw)) < -0.3 && e.st != St.Dazed && b.knock < 2.8 {
+            g.act[k].stag += b.stag * 0.7
+            g.act[k].kick = 0.8
+            g.play(S_CLANG, e.p, 0.8, 1.1)
+            g.impact(a.eye().lerp(e.eye(), 0.6), face.mul(-1.0), face, ST_METAL, Tint {}, 1.2)
+            g.act[k].rock(face, 3.0)
+            if g.act[k].stag >= e.stag_max { g.shield_off(k, face) }
+            continue
+        }
+        if e.kind == K_WARDEN && e.guard > 0.0 && b.knock >= 2.8 { g.act[k].guard -= 40.0; if g.act[k].guard <= 0.0 { g.shield_off(k, face) } }
+        // Fencers parry an obvious opener, never a flowing chain.
+        if e.kind == K_DUELIST && e.guard > 0.0 && g.flow.novelty(b.tag) < 0.5 && e.st == St.Free && u.dot(dir(e.yaw)) < -0.2 {
+            g.act[k].guard -= 2.0
+            g.act[k].kick = 1.0
+            g.play(S_BLADE, e.p, 0.8, 1.3)
+            g.impact(a.eye().lerp(e.eye(), 0.6), face.mul(-1.0), face, ST_METAL, Tint {}, 1.5)
+            g.act[k].rock(face, 2.5)
+            continue
+        }
+        n += 1
+        let crit = b.stag >= 50.0
+        let at = v3(e.p.x - u.x * 0.25, if a.act == V_SWEEP { 0.35 } else { 1.3 * e.scale }, e.p.z - u.z * 0.25)
+        let k3 = if a.arm == A_BATON { 0.8 } else { 1.0 }
+        let boost = 1.0 + g.flow.rank.to_f32() * 0.12
+        if a.act == V_KNEE || a.act == V_SHOULDER || a.act == V_BACKKICK || a.act == V_PUSHKICK { g.act[k].cool = 0.7 }
+        let push = if a.act == V_SWEEP { face.yaw(1.2) } else { u }
+        let _ = g.harm(k, Hurt { dmg: b.dmg * k3 * boost, stag: b.stag, d: push, knock: b.knock, tag: b.tag, crit })
+        g.play(if a.arm == A_BATON && blade { S_SPARK_HIT } else { b.sound }, e.p, 0.95, 1.0)
+        if blade && a.arm == A_RAPIER { g.blood(at, face, 0.8) } else { g.blood(at, u, 0.18) }
+        // Contact: cloth dust driven through the body, a few sparks, one hard glint where it landed.
+        if a.arm == A_BATON { g.sparks(at, u, 14, arm.tint, 5.0) } else { g.sparks(at, u, if crit { 9 } else { 4 }, lit(1.0, 0.86, 0.66, 1.0), 4.6) }
+        let motes: u32 = if crit { 6 } else { 3 }
+        for _ in 0..motes { g.puff(S_SMOKE, at, u.mul(g.vis.range(1.2, 4.2)).add(g.vis.ball().mul(0.5)), 0.05, 0.36 + b.knock * 0.05, v3(0.62, 0.58, 0.56), 0.30, g.vis.range(0.25, 0.55), 0.2) }
+        g.fx.emit(Particle { p: at, life: 0.075, max: 0.075, size: 0.17 + b.knock * 0.035, c: v3(2.6, 2.0, 1.4), kind: S_GLINT })
+        if a.arm == A_BATON { g.arc(k, at, Shot { p: at, d: face, speed: 0.0, dmg: 0.0, stag: 0.0, knock: 0.0, mine: true, tint: arm.tint, from: at }) }
+        g.punch(clamp(0.046 + b.stag * 0.0009, 0.0, 0.10), 0.09 + b.knock * 0.065)
+        g.cam.kick = g.cam.kick.add(u.mul(0.05 + b.knock * 0.03))
+        // Melee can tuck a round into the target: strikes refill a little ammo at high Momentum.
+        if g.flow.rank >= 2 && is_gun(a.arm) && a.ammo < arm.mag { g.act[0].ammo = a.ammo + 1 }
+    }
+    if n == 0 {
+        // Nobody there: hit the room instead.
+        for i in 0..g.props.len() {
+            let p = g.props[i]
+            if p.gone || p.hung || p.mesh == M_DOOR || p.p.sub(a.p).unit2().dot(face) < 0.3 { continue }
+            let r = if p.hz > 0.0 { fmax(p.hx, p.hz) } else { p.r }
+            if p.p.dist2(a.p) > 1.35 + r * 0.7 { continue }
+            if p.loose && b.knock >= 2.8 { g.kick_prop(i, face.mul(9.5), true); n += 1; break }
+            if p.hp < 1.0e8 { g.hurt_prop(i, b.dmg * 0.7, face, p.p, true); g.play(b.sound, p.p, 0.5, 1.2); n += 1; break }
+        }
+    } else if blade {
+        if a.ammo <= 1 {
+            g.play(S_WOOD, a.p, 0.8, 1.3)
+            g.chunks(a.body.j[skel.HAND_R], face, 7, rgb(0.3, 0.2, 0.12), true, 0.1, 3.0)
+            g.act[0].arm = A_NONE
+            g.act[0].ammo = 0
+        } else { g.act[0].ammo = a.ammo - 1 }
+    }
+}
+
+fn Game.counter(mut g: Game, k: u64) {
+    let e = g.act[k]
+    let a = g.act[0]
+    let d = e.p.sub(a.p).unit2()
+    g.flow.counters += 1
+    g.act[k].tell = 0.0
+    g.act[k].plan = 0
+    g.act[k].struck = true
+    g.act[k].start(St.Hit, V_HIT_F, 0.05)
+    g.act[k].v = V3 {}
+    g.act[0].start(St.Act, V_PALM, 0.03)
+    g.act[0].foe = k.to_i32()
+    g.act[0].yaw = d.heading()
+    g.act[0].inv = 0.5
+    if e.p.dist2(a.p) > 1.0 { g.act[0].warp(e.p.sub(d.mul(0.92 * e.scale)), 0.09) }
+    let at = a.eye().lerp(e.eye(), 0.5)
+    g.play(S_CLANG, a.p, 0.8, 1.6)
+    g.sparks(at, d.mul(-0.4), 18, lit(1.0, 0.86, 0.5, 1.0), 6.4)
+    g.fx.emit(Particle { p: at, life: 0.12, max: 0.12, size: 0.42, c: v3(4.0, 3.0, 1.6), kind: S_GLINT })
+    g.sign(1.0, v3(at.x, 1.25, at.z), d.heading(), 1.7, v3(3.2, 1.9, 0.62), 0.42)
+    g.flare(at, v3(9.0, 6.0, 2.6), 4.2, 0.14)
+    g.slowmo(0.30, 0.30)
+    g.punch(0.075, 0.24)
+}
+
+/// Paired finisher on a broken enemy.
+fn Game.finish(mut g: Game, k: u64) {
+    let e = g.act[k]
+    let a = g.act[0]
+    let gun = is_gun(a.arm) && a.ammo > 0
+    let last: u32 = a.phase
+    let pool: [u32; 5] = if gun { [V_FIN_SHOT, V_FIN_GUNKATA, V_FIN_SLAM, V_FIN_BREAK, V_FIN_SPIN] } else { [V_FIN_SLAM, V_FIN_BREAK, V_FIN_SPIN, V_FIN_SLAM, V_FIN_BREAK] }
+    let v = pool[g.rng.pick(if gun { 5 } else { 3 }).to_u64()]
+    if v == last { v = pool[g.rng.pick(if gun { 5 } else { 3 }).to_u64()] }
+    if e.scale > 1.15 && v == V_FIN_SLAM { v = V_FIN_BREAK }
+    let d = e.p.sub(a.p).unit2()
+    g.act[0].start(St.Act, v, 0.07)
+    g.act[0].phase = v
+    g.act[0].foe = k.to_i32()
+    g.act[0].yaw = d.heading()
+    g.act[0].inv = g.lib.v[v.to_u64()].dur + 0.15
+    let gap: f32 = if v == V_FIN_SLAM { 0.62 } else if v == V_FIN_SHOT { 0.80 } else { 0.86 }
+    g.act[0].warp(e.p.sub(d.mul(gap * e.scale)), 0.11)
+    g.act[k].start(St.Held, if v == V_FIN_SHOT { V_KNEEL } else if v == V_FIN_SLAM { V_HOIST } else { V_BENT }, 0.10)
+    g.act[k].yaw = d.mul(-1.0).heading()
+    g.act[k].v = V3 {}
+    g.act[k].foe = 0
+    g.flow.finishers += 1
+    g.cine = 1.0
+    g.cine_foe = e.p
+    g.slowmo(0.55, 0.55)
+    g.play(S_SWISH, a.p, 0.8, 0.7)
+}
+pub fn Game.finish_hit(mut g: Game) {
+    let a = g.act[0]
+    let k = if a.foe > 0 { a.foe.to_u64() } else { return }
+    if !g.act[k].alive() { return }
+    let e = g.act[k]
+    let d = dir(a.yaw)
+    g.act[k].st = St.Dazed
+    let at = e.body.j[skel.HEAD]
+    if a.act == V_FIN_SHOT || a.act == V_FIN_GUNKATA {
+        g.act[0].ammo = if a.ammo > 0 { a.ammo - 1 } else { 0 }
+        let arm = arm_of(a.arm)
+        let m = g.muzzle(0)
+        g.play(arm.sound, a.p, 1.0, 0.85)
+        g.muzzle_fx(m, a.body.hold(a.root, a.pose).z, a.arm, 1.0)
+        g.act[0].kick = 1.2
+        g.blood(at, d, 1.6)
+    } else {
+        g.blood(at, d, 0.6)
+        if a.act == V_FIN_SLAM { g.scuff(e.p, V3 {}, 1.6); g.play(S_STONE, e.p, 0.6, 0.8) }
+    }
+    g.sign(2.0, v3(e.p.x, 0.06, e.p.z), a.yaw, 2.4, v3(3.0, 2.3, 1.25), 0.62)
+    g.flare(v3(e.p.x, 1.0, e.p.z), v3(9.0, 1.8, 1.6), 4.6, 0.16)
+    g.play(S_FINISH, e.p, 1.0, 1.0)
+    g.punch(0.14, 0.55)
+    let boss = e.kind == K_MAITRE
+    let flat: f32 = if a.act == V_FIN_SPIN { 5.5 } else if a.act == V_FIN_BREAK { 3.0 } else { 1.6 }
+    let dv = if a.act == V_FIN_SPIN { d.yaw(1.3) } else { d }
+    g.act[k].inv = 0.0
+    let _ = g.harm(k, Hurt { dmg: if boss { 78.0 } else { 999.0 }, stag: 0.0, d: dv, knock: flat, tag: T_FINISHER, crit: true })
+    if boss { g.act[k].start(St.Act, V_HIT_F, 0.05); g.act[k].v = d.mul(4.0); g.act[k].cd = 1.0 }
+    // Everyone else hesitates for a moment.
+    for j in 1..g.act.len() { if g.act[j].st == St.Free { g.act[j].cd = fmax(g.act[j].cd, 0.6) } }
+}
+
+/// Grab: hurl what you hold, take a gun away, or throw a body.
+pub fn Game.grab(mut g: Game) -> bool {
+    let a = g.act[0]
+    if arm_of(a.arm).grip == Grip.Item { g.hurl(g.aim_dir(16.0)); return true }
+    let k0 = g.pick_foe(2.3, false)
+    if k0 < 0 {
+        // No body in reach: take the nearest loose furniture instead.
+        if a.arm != A_NONE && !is_gun(a.arm) { g.hurl(g.aim_dir(16.0)); return true }
+        return false
+    }
+    let k = k0.to_u64()
+    let e = g.act[k]
+    let d = e.p.sub(a.p).unit2()
+    if e.kind == K_MAITRE || (e.kind == K_WARDEN && e.st != St.Dazed && e.guard > 0.0) { return false }
+    if is_gun(e.arm) && e.st != St.Dazed {
+        // Disarm: their weapon is in your hands before they finish the thought.
+        let had = a.arm
+        if is_gun(had) { g.drop_arm(0, d.mul(-0.5)) }
+        g.act[0].arm = e.arm
+        g.act[0].ammo = arm_of(e.arm).mag
+        g.act[0].mags = 0
+        g.act[k].arm = A_NONE
+        g.act[k].tell = 0.0
+        g.act[k].plan = 0
+        g.act[0].start(St.Act, V_PARRY, 0.04)
+        g.act[0].yaw = d.heading()
+        g.act[0].inv = 0.35
+        g.act[0].warp(e.p.sub(d.mul(0.9)), 0.07)
+        g.play(S_CLANG, a.p, 0.7, 1.4)
+        g.play(S_PICKUP, a.p, 0.8, 1.1)
+        let _ = g.harm(k, Hurt { dmg: 6.0, stag: 70.0, d, knock: 1.6, tag: T_DISARM })
+        g.punch(0.05, 0.15)
+        g.slowmo(0.45, 0.22)
+        return true
+    }
+    g.act[0].start(St.Act, V_THROW, 0.05)
+    g.act[0].foe = k.to_i32()
+    g.act[0].yaw = d.heading()
+    g.act[0].inv = 0.5
+    g.act[0].warp(e.p.sub(d.mul(0.72)), 0.07)
+    g.act[k].start(St.Held, V_BENT, 0.08)
+    g.act[k].v = V3 {}
+    g.act[k].yaw = d.mul(-1.0).heading()
+    g.play(S_SWISH, a.p, 0.7, 0.8)
+    true
+}
+pub fn Game.throw_hit(mut g: Game) {
+    let a = g.act[0]
+    let k = if a.foe > 0 { a.foe.to_u64() } else { return }
+    if g.act[k].st != St.Held { return }
+    let d = g.aim_dir(9.0)
+    g.act[0].yaw = d.heading()
+    g.act[k].st = St.Dazed
+    g.act[k].inv = 0.0
+    g.tag(T_THROW, g.act[k].p)
+    g.act[k].hp -= 14.0
+    g.act[k].p = a.p.add(d.mul(0.7))
+    g.drop_arm(k, d)
+    g.ragdoll(k, d.mul(9.0).add(v3(0.0, 2.6, 0.0)), St.Down)
+    g.act[k].thrown = 0.9
+    g.act[k].cool = 0.9
+    g.play(S_KICK, a.p, 0.8, 0.8)
+    g.punch(0.05, 0.25)
+}
+
+/// Bodies in flight knock over people, break furniture and go through glass.
+pub fn Game.step_bodies(mut g: Game) {
+    for k in 1..g.act.len() {
+        let a = g.act[k]
+        if a.thrown > 0.0 && a.kind != K_VALE { g.act[k].thrown = a.thrown - g.dt }
+        if a.cool > 0.0 { g.act[k].cool = a.cool - g.dt }
+        if !a.ragged || (a.thrown <= 0.0 && a.cool <= 0.0) { continue }
+        let sp = g.rags[a.rag].speed(fmax(g.pdt, 0.001))
+        if sp < 2.6 { continue }
+        let c = g.rags[a.rag].p[0]
+        let mv = c.sub(g.rags[a.rag].q[0]).unit2()
+        for j in 1..g.act.len() {
+            let b = g.act[j]
+            if j == k || !b.up() || b.p.dist2(c) > 0.80 { continue }
+            let _ = g.harm(j, Hurt { dmg: 18.0, stag: 60.0, d: mv, knock: 4.4, tag: T_BOWLING })
+            g.play(S_BODY, b.p, 1.0, 0.8)
+            g.punch(0.04, 0.2)
+        }
+        for i in 0..g.props.len() {
+            let p = g.props[i]
+            if p.gone || p.hung || p.hp > 1.0e8 { continue }
+            let r = if p.hz > 0.0 { fmax(p.hx, p.hz) } else { p.r }
+            if p.p.dist2(c) > r + 0.34 || c.y > p.top + 0.3 { continue }
+            if p.mesh == M_BOTTLE || p.mesh == 47 || p.mesh == 48 { continue }
+            let hard = p.mesh == M_COLUMN || p.mesh == M_STATUE || p.mesh == M_SPEAKER || p.mesh == M_BOOTH
+            g.hurt_prop(i, 70.0, mv, c, true)
+            if !g.act[k].struck {
+                g.act[k].struck = true
+                g.tag(T_CRASH, c)
+                g.flow.env += 1
+                g.act[k].hp -= if hard { 45.0 } else { 22.0 }
+                g.play(S_BODY, c, 1.0, 0.7)
+                g.punch(0.05, 0.3)
+            }
+        }
+        // A hard wall ends the flight.
+        let q = g.solids.push_out(v3(c.x, 0.5, c.z), 0.42, true)
+        if q.hit && !g.act[k].struck && g.solids.s[q.id.to_u64()].prop == 0 {
+            g.act[k].struck = true
+            g.act[k].hp -= 26.0
+            g.tag(T_CRASH, c)
+            g.play(S_STONE, c, 0.6, 1.2)
+            g.impact(c, q.n, mv, if c.z > 30.0 { ST_BRICK } else { ST_PLASTER }, Tint {}, 2.2)
+            g.punch(0.05, 0.3)
+        }
+        if g.act[k].hp <= 0.0 && g.act[k].st != St.Dead { g.kill(k, Hurt { dmg: 0.0, stag: 0.0, d: mv, knock: 0.4, tag: T_CRASH }) }
+    }
+}

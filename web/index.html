@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Last Warning: a neo-noir action game in your browser</title>
+<meta name="description" content="One nightclub, one long fight, and you choreograph it. A top-down neo-noir action game that runs in your browser. Free, with nothing to install.">
+<meta name="theme-color" content="#060508"><meta name="color-scheme" content="dark">
+<link rel="canonical" href="https://nearbycoder.github.io/last-warning/">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Last Warning"><meta property="og:url" content="https://nearbycoder.github.io/last-warning/">
+<meta property="og:title" content="Last Warning"><meta property="og:description" content="One nightclub, one long fight, and you choreograph it. Plays in your browser, free, with nothing to install.">
+<meta property="og:image" content="https://nearbycoder.github.io/last-warning/media/og.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="A white-haired figure in a long coat, mid flying knee, in a nightclub lit crimson and blue. The title Last Warning across the bottom.">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://nearbycoder.github.io/last-warning/media/og.jpg">
+<link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="media/icon-180.png"><link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="fonts/bodoni-moda-italic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/barlow-condensed-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="media/hero.avif" as="image" type="image/avif" imagesrcset="media/hero-960.avif 960w, media/hero.avif 1920w" imagesizes="max(100vw, 178vh)" fetchpriority="high">
+<link rel="stylesheet" href="css/site.css">
+<noscript><style>#reel{background:url(media/trailer.jpg) center/cover}</style></noscript>
+<script>document.documentElement.className = 'js'</script>
+</head>
+<body>
+<a class="skip" href="#fight">Skip to the page</a>
+<header class="hero" id="top">
+  <picture class="back"><source type="image/avif" srcset="media/hero-960.avif 960w, media/hero.avif 1920w" sizes="max(100vw, 178vh)"><img src="media/hero.jpg" srcset="media/hero-960.jpg 960w, media/hero.jpg 1920w" sizes="max(100vw, 178vh)" alt="Vale, white-haired in a long black coat, lands a flying knee beside a lit pool in the Velvet Room" width="1920" height="1080" fetchpriority="high"></picture>
+  <noscript><video class="back" src="media/hero.mp4" poster="media/hero.jpg" muted loop playsinline autoplay></video></noscript>
+  <nav aria-label="Page"><a href="#fight">The fight</a><a href="#cast">The cast</a><a href="#room">The room</a><a href="#made">How it’s made</a><a href="https://github.com/nearbycoder/last-warning">Source</a></nav>
+  <div class="bill">
+    <h1><span>Last</span> <span><b>W</b>arning</span></h1>
+    <p>One retired operative, one nightclub, and a fight scene nobody has choreographed but you.</p>
+    <a class="reel" href="#trailer" data-roll>Watch the trailer</a>
+  </div>
+  <a class="play" href="play/?go=story" data-play="story"><b>Play now</b><span class="how">or press <kbd>Enter</kbd></span><span class="terms">Free, in your browser, nothing to install. Bring a mouse and keyboard, or a controller.</span></a>
+</header>
+
+<main>
+<section class="fight" id="fight">
+  <h2>Shoot, slide, throw the gun, catch the next one</h2>
+  <p>Every move cancels into every other move. Fire on the way into a slide, sweep the legs at the end of it, take the shotgun out of someone’s hands and use it before they land.</p>
+  <p>You are paid for how the scene looks, and it looks worse when you repeat yourself.</p>
+  <ol class="strip"><!-- media:flow -->
+    <li style="--v:122;--x:0.417" class="again"><picture><source srcset="media/flow-1.avif" type="image/avif"><img src="media/flow-1.jpg" alt="" loading="lazy" width="900" height="750"></picture><b>122</b><span>Point blank, again</span><i>0.0 s</i></li>
+    <li style="--v:720;--x:0.411"><picture><source srcset="media/flow-2.avif" type="image/avif"><img src="media/flow-2.jpg" alt="" loading="lazy" width="900" height="750"></picture><b>720</b><span>Finisher</span><i>0.8 s</i></li>
+    <li style="--v:240;--x:0.353"><picture><source srcset="media/flow-3.avif" type="image/avif"><img src="media/flow-3.jpg" alt="" loading="lazy" width="900" height="750"></picture><b>240</b><span>Kick</span><i>1.6 s</i></li>
+    <li style="--v:243;--x:0.316" class="again"><picture><source srcset="media/flow-4.avif" type="image/avif"><img src="media/flow-4.jpg" alt="" loading="lazy" width="900" height="750"></picture><b>243</b><span>Counter, again</span><i>2.4 s</i></li>
+    <li style="--v:520;--x:0.388"><picture><source srcset="media/flow-5.avif" type="image/avif"><img src="media/flow-5.jpg" alt="" loading="lazy" width="900" height="750"></picture><b>520</b><span>Throw</span><i>2.9 s</i></li>
+    <li style="--v:280;--x:0.278"><picture><source srcset="media/flow-6.avif" type="image/avif"><img src="media/flow-6.jpg" alt="" loading="lazy" width="900" height="750"></picture><b>280</b><span>Point blank</span><i>3.1 s</i></li>
+  <!-- /media:flow --></ol>
+  <p class="note"><!-- media:flownote -->The test bot’s work: 3.1 seconds of Endless, seed 4. Each frame is sized by the points it paid. A move you have just used pays less.<!-- /media:flownote --></p>
+</section>
+
+<section class="ask" id="warning">
+  <h2>Nothing hits you without asking first</h2>
+  <p>Every gun draws a laser before it fires. Every blade flashes before it moves.<span id="dare" hidden> These are the real times. Pick one, wait for the line, and press again before it gets across.</span></p>
+  <ul class="draw">
+    <li style="--s:.42s;--n:.42" data-s="0.42"><div><b>A Runner</b><span>0.42 seconds</span></div></li>
+    <li style="--s:.56s;--n:.56" data-s="0.56"><div><b>A pistol</b><span>0.56 seconds</span></div></li>
+    <li style="--s:.66s;--n:.66" data-s="0.66"><div><b>A shotgun</b><span>0.66 seconds</span></div></li>
+  </ul>
+  <p class="note">Rounds are slow enough to step around and quick enough to matter. If you fall, you saw it coming. The Matinee setting gives you 30% longer.</p>
+</section>
+
+<section class="film" id="trailer" aria-label="Trailer">
+  <video id="reel" aria-label="Trailer for Last Warning, thirty seconds, with music and no speech" controls playsinline preload="none" src="media/trailer.mp4" data-poster="media/trailer.jpg" width="1920" height="1080"></video>
+  <button id="roll" hidden><b>Roll the trailer</b><span>Half a minute, all of it from the game</span></button>
+</section>
+
+<section class="cast" id="cast">
+  <h2>Who is working tonight</h2>
+  <ul>
+    <li><picture><source srcset="media/cast-vale.avif" type="image/avif"><img src="media/cast-vale.jpg" alt="Vale, running, pistol raised, coat open on a red lining" loading="lazy" width="640" height="960"></picture><h3>Vale</h3><p>That’s you. Retired, in theory. Sent word ahead, which was polite.</p></li>
+    <li><picture><source srcset="media/cast-enforcer.avif" type="image/avif"><img src="media/cast-enforcer.jpg" alt="An Enforcer in a pale suit, aiming a pistol" loading="lazy" width="640" height="960"></picture><h3>Enforcers</h3><p>Pistols, batons, a shotgun if you’re unlucky. Close the gap and take whatever they’re holding.</p></li>
+    <li><picture><source srcset="media/cast-runner.avif" type="image/avif"><img src="media/cast-runner.jpg" alt="A Runner in a white cap and jacket, mid stride with a submachine gun" loading="lazy" width="640" height="960"></picture><h3>Runners</h3><p>Hornets on the move. They never stand still, so make them: sweep, or shoot where they’re going.</p></li>
+    <li><picture><source srcset="media/cast-duelist.avif" type="image/avif"><img src="media/cast-duelist.jpg" alt="A Duelist in a red waistcoat, rapier drawn back to lunge" loading="lazy" width="640" height="960"></picture><h3>Duelists</h3><p>They parry gunfire. Counter the lunge and the guard drops with it.</p></li>
+    <li><picture><source srcset="media/cast-warden.avif" type="image/avif"><img src="media/cast-warden.jpg" alt="A Warden in armour behind a tall steel shield" loading="lazy" width="640" height="960"></picture><h3>Wardens</h3><p>A shield in front, nothing behind. Slide past, or break it with something heavy.</p></li>
+    <li class="host"><picture><source srcset="media/cast-maitre.avif" type="image/avif"><img src="media/cast-maitre.jpg" alt="The Maître: white mask, white tailcoat, gold epaulettes, a rapier" loading="lazy" width="640" height="960"></picture><h3>The Maître</h3><p>Your host. Three phases, a rapier, a fan of thrown blades, and he turns the lights off.</p></li>
+  </ul>
+</section>
+
+<section class="arms paper" id="arms">
+  <h2>What you can hold</h2>
+  <ul>
+    <li data-arm="w_kite" style="--l:0.68"><picture><source srcset="media/arm-kite.avif" type="image/avif"><img src="media/arm-kite.jpg" alt="" loading="lazy" width="1100" height="550"></picture><h3>Kite-9</h3><p>Fifteen rounds, honest and quick. Pick up a second and carry both.</p></li>
+    <li data-arm="w_magistrate" style="--l:0.77"><picture><source srcset="media/arm-magistrate.avif" type="image/avif"><img src="media/arm-magistrate.jpg" alt="" loading="lazy" width="1100" height="550"></picture><h3>Magistrate</h3><p>Six shots that don’t stop at the first person.</p></li>
+    <li data-arm="w_hornet" style="--l:0.98"><picture><source srcset="media/arm-hornet.avif" type="image/avif"><img src="media/arm-hornet.jpg" alt="" loading="lazy" width="1100" height="550"></picture><h3>Hornet</h3><p>Thirty-two rounds in about two seconds.</p></li>
+    <li data-arm="w_verdict" style="--l:1.29"><picture><source srcset="media/arm-verdict.avif" type="image/avif"><img src="media/arm-verdict.jpg" alt="" loading="lazy" width="1100" height="550"></picture><h3>Verdict</h3><p>Pump shotgun. Ends conversations at arm’s length.</p></li>
+    <li data-arm="w_lancer" style="--l:1.19"><picture><source srcset="media/arm-lancer.avif" type="image/avif"><img src="media/arm-lancer.jpg" alt="" loading="lazy" width="1100" height="550"></picture><h3>Lancer</h3><p>Three-round bursts, flat and accurate.</p></li>
+    <li data-arm="w_halo" style="--l:1.04"><picture><source srcset="media/arm-halo.avif" type="image/avif"><img src="media/arm-halo.jpg" alt="" loading="lazy" width="1100" height="550"></picture><h3>Halo</h3><p>Eight slow blue bolts that pass through everyone in the way.</p></li>
+    <li data-arm="w_baton" style="--l:1.16"><picture><source srcset="media/arm-baton.avif" type="image/avif"><img src="media/arm-baton.jpg" alt="" loading="lazy" width="1100" height="550"></picture><h3>Shock baton</h3><p>Borrowed from someone who won’t need it.</p></li>
+    <li data-arm="w_rapier" style="--l:1.49"><picture><source srcset="media/arm-rapier.avif" type="image/avif"><img src="media/arm-rapier.jpg" alt="" loading="lazy" width="1100" height="550"></picture><h3>Rapier</h3><p>Three swings and a point.</p></li>
+    <li data-arm="bottle_c" class="tall" style="--l:1.34"><picture><source srcset="media/arm-bottle_c.avif" type="image/avif"><img src="media/arm-bottle_c.jpg" alt="" loading="lazy" width="1100" height="550"></picture><h3>Bottle</h3><p>Works once.</p></li>
+    <li data-arm="w_cue" style="--l:1.67"><picture><source srcset="media/arm-cue.avif" type="image/avif"><img src="media/arm-cue.jpg" alt="" loading="lazy" width="1100" height="550"></picture><h3>Pool cue</h3><p>Nobody was using the table.</p></li>
+  </ul>
+  <p class="note">The actual models, all to one scale. Bar stools and ice buckets also count. So does an empty gun, if you throw it.</p>
+</section>
+
+<section class="room" id="room">
+  <figure class="wipe" style="--x:50%">
+    <picture><source srcset="media/room-before.avif" type="image/avif"><img src="media/room-before.jpg" alt="The dance hall before the fight: four marble columns, two lit chandeliers, tables set, a pool round the dance floor" loading="lazy" width="1600" height="902"></picture>
+    <picture class="after"><source srcset="media/room-after.avif" type="image/avif"><img src="media/room-after.jpg" alt="The same view afterwards: the columns are stumps, the chandeliers and tables are gone" loading="lazy" width="1600" height="902"></picture>
+    <span>Doors open</span><span>75 seconds later</span>
+    <input type="range" min="0" max="100" value="50" step="1" aria-label="Slide between before and after" hidden>
+  </figure>
+  <div class="words">
+    <h2>The room is on your side</h2>
+    <dl>
+      <div><dt>Chandelier</dt><dd>Shoot the chain. It lands on whoever is under it.</dd></div>
+      <div><dt>Speaker</dt><dd>Overload it and stand well back.</dd></div>
+      <div><dt>Table</dt><dd>Kick it into a crowd.</dd></div>
+      <div><dt>Column</dt><dd>Good cover, for a while.</dd></div>
+      <div><dt>Lounge glass</dt><dd>Dive through it.</dd></div>
+      <div><dt>Breaker</dt><dd>Pull it and fight by muzzle flash.</dd></div>
+    </dl>
+    <p>What breaks stays broken.</p>
+  </div>
+</section>
+
+<section class="director" id="director">
+  <div class="words"><h2>Then watch it back</h2><p>The last eight runs you finish or lose are kept as replays on your device. Open it in Director, change the camera, slow it to a tenth, hide the interface and record the clip. Here is one second from five places.</p></div>
+  <fieldset>
+    <legend>Camera</legend>
+    <div class="cams"><input type="radio" name="cam" id="c1"><label for="c1">Game</label>
+    <input type="radio" name="cam" id="c2"><label for="c2">Tracking</label>
+    <input type="radio" name="cam" id="c3"><label for="c3">Overhead</label>
+    <input type="radio" name="cam" id="c4" checked><label for="c4">Free</label>
+    <input type="radio" name="cam" id="c5"><label for="c5">Orbit</label></div>
+    <div class="shots">
+      <picture><source srcset="media/angle-game.avif" type="image/avif"><img src="media/angle-game.jpg" alt="The moment from the game’s own high camera" loading="lazy" width="1400" height="788"></picture>
+      <picture><source srcset="media/angle-tracking.avif" type="image/avif"><img src="media/angle-tracking.jpg" alt="The same moment from a camera that follows Vale" loading="lazy" width="1400" height="788"></picture>
+      <picture><source srcset="media/angle-overhead.avif" type="image/avif"><img src="media/angle-overhead.jpg" alt="The same moment from straight above" loading="lazy" width="1400" height="788"></picture>
+      <picture><source srcset="media/angle-free.avif" type="image/avif"><img src="media/angle-free.jpg" alt="The same moment from a free camera at eye level: a flying knee, side on" loading="lazy" width="1400" height="788"></picture>
+      <picture><source srcset="media/angle-orbit.avif" type="image/avif"><img src="media/angle-orbit.jpg" alt="The same moment from a camera circling the fight" loading="lazy" width="1400" height="788"></picture>
+    </div>
+  </fieldset>
+</section>
+
+<section class="set" id="modes">
+  <h2>Tonight’s set</h2>
+  <ol>
+    <li><a href="play/?go=story" data-play="story"><b>The Contract</b><span>Street door to dance floor to the host himself, with checkpoints.</span></a></li>
+    <li><a href="play/?go=endless" data-play="endless"><b>Endless</b><span>The doors keep opening.</span></a></li>
+    <li><a href="play/?go=daily" data-play="daily"><b>Daily Contract</b><span>Six waves, the same six for everyone that day.</span></a></li>
+    <li><a href="play/?go=onetake" data-play="onetake"><b>One Take</b><span>The whole contract, no checkpoints.</span></a></li>
+    <li><a href="play/?go=glass" data-play="glass"><b>Glass</b><span>Any hit ends you.</span></a></li>
+    <li><a href="play/?go=improviser" data-play="improviser"><b>Improviser</b><span>Arrive with empty hands.</span></a></li>
+    <li><a href="play/?go=sandbox" data-play="sandbox"><b>Sandbox</b><span>No damage, bottomless focus, plenty of volunteers.</span></a></li>
+  </ol>
+  <p class="note">Pick one and it starts.</p>
+</section>
+
+<section class="made" id="made">
+  <div class="words"><h2>Twelve things happen to every frame</h2><p>No artist painted this. Every shape, movement, sound and picture in the game comes out of code. Here is one frame of it, built up a technique at a time by the game’s own renderer.</p></div>
+  <!-- media:scene --><figure class="lab" id="lab" data-scene='{"seed":1,"mode":0,"stage":5,"t":8,"view":{"mode":1}}'><!-- /media:scene -->
+    <div class="stage"><picture><source srcset="media/pass-12.avif" type="image/avif"><img id="pass" src="media/pass-12.jpg" alt="Vale and the Maître face each other across the corner of a lit pool, with the finished lighting" loading="lazy" width="1280" height="720"></picture><picture class="bare"><source srcset="media/pass-0.avif" type="image/avif"><img src="media/pass-0.jpg" alt="The same frame with all twelve techniques taken out" loading="lazy" width="1280" height="720"></picture></div>
+    <figcaption>
+      <div class="dial" hidden><button data-go="0">Strip it bare</button><input id="step" type="range" min="0" max="12" value="12" step="1" aria-label="How many of the twelve techniques are switched on"><button data-go="12">Put it all back</button><p class="note" id="labnote">Drag the slider to add them one at a time.</p></div>
+      <ol id="passes">
+        <li><h3>Procedural noise</h3><p>Marble, velvet and rust, grown from two small blocks of noise on your graphics card as the game loads. There are no texture files.</p></li>
+        <li><h3>Bumps from noise</h3><p>The same noise tilts the surface, so weave, veins and tile edges catch the light.</p></li>
+        <li><h3>Uneven polish</h3><p>Scuffs, smears and tarnish. A floor people have danced on isn’t equally shiny everywhere.</p></li>
+        <li><h3>Bounced light</h3><p>Corners go dark, and neon spills its colour onto whatever stands beside it.</p></li>
+        <li><h3>Soft shadows</h3><p>Sharp at the heel, softer the further they fall. The lamps are big, so their shadows blur.</p></li>
+        <li><h3>Light under skin</h3><p>Red travels further through skin than blue does. Faces stop looking like plastic.</p></li>
+        <li><h3>Reflections</h3><p>The room is drawn a second time, upside down, under the floor.</p></li>
+        <li><h3>Caustics</h3><p>Light bent through moving water, thrown on the pool floor and anyone near it.</p></li>
+        <li><h3>Rim light</h3><p>An edge on everyone from the lamps behind them, so a silhouette reads at a glance.</p></li>
+        <li><h3>Haze</h3><p>Smoke with depth. Each beam is marched through it a step at a time.</p></li>
+        <li><h3>Bloom</h3><p>What glows spills over, as it does in a real lens.</p></li>
+        <li><h3>Film response</h3><p>The ACES curve. Bright colours roll off the way film does, instead of clipping.</p></li>
+      </ol>
+    </figcaption>
+  </figure>
+  <dl class="credits">
+    <div><dt>Textures</dt><dd>None. See above.</dd></div>
+    <div><dt>Animation files</dt><dd>None. A move is a handful of key poses in code, and the limbs, coat tails and falls are worked out from there.</dd></div>
+    <div><dt>Sound files</dt><dd>None. The score and every effect are synthesised on your machine each time the game starts.</dd></div>
+    <div><dt>Models</dt><dd>Written, not sculpted. Each is a function that runs in <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a>.</dd></div>
+    <div><dt>Libraries</dt><dd>None. The game is written in <a href="https://blood-lang.org/">Blood</a> and compiled to WebAssembly. The renderer is WebGPU, by hand.</dd></div>
+    <div><dt>This page</dt><dd>Every picture on it was taken by a script playing the game.</dd></div>
+  </dl>
+</section>
+
+<section class="paper desk" id="controls">
+  <h2>Controls</h2>
+  <div><table><thead><tr><th scope="col">To</th><th scope="col">Keyboard and mouse</th><th scope="col">Controller</th></tr></thead><tbody>
+    <tr><th scope="row">Move, aim</th><td><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>, mouse</td><td>Left stick, right stick</td></tr>
+    <tr><th scope="row">Fire. Throws an empty gun</th><td>Left mouse</td><td><kbd>RT</kbd></td></tr>
+    <tr><th scope="row">Strike, counter, finish</th><td>Right mouse</td><td><kbd>X</kbd> or <kbd>RB</kbd></td></tr>
+    <tr><th scope="row">Dodge. During a slide, dive</th><td><kbd>Space</kbd></td><td><kbd>A</kbd></td></tr>
+    <tr><th scope="row">Slide</th><td><kbd>Shift</kbd></td><td><kbd>B</kbd></td></tr>
+    <tr><th scope="row">Disarm or throw</th><td><kbd>F</kbd></td><td><kbd>LB</kbd></td></tr>
+    <tr><th scope="row">Pick up, use</th><td><kbd>E</kbd></td><td><kbd>Y</kbd></td></tr>
+    <tr><th scope="row">Focus</th><td><kbd>Q</kbd></td><td><kbd>LT</kbd></td></tr>
+    <tr><th scope="row">Reload</th><td><kbd>R</kbd></td><td>D-pad down</td></tr>
+  </tbody></table>
+  <p class="note">Keys can be changed in the game. You can also turn down blood, camera shake, slow motion, flashes, grain and haze.</p></div>
+
+  <h2 id="questions">Questions</h2>
+  <div>
+    <details open><summary>What do I need to run it?</summary><p>A browser with WebGPU: current Chrome, Edge or Safari, or Firefox on Windows and recent Macs. It picks a quality level for your graphics card and lowers resolution before it drops frames. So far it has been tested in Chrome on one Mac, so reports from anything else are useful.</p></details>
+    <details><summary>Is it finished?</summary><p>No. This is one complete encounter, the Velvet Room, built to prove the fighting before anything else gets built on it. More enemies and a second room come after this one feels right.</p></details>
+    <details><summary>Does it send anything anywhere?</summary><p>No. Scores, settings and replays are stored in your browser. There are no accounts, ads or purchases, and this page has no trackers.</p></details>
+    <details><summary>How violent is it?</summary><p>Stylised, but it is a game about gunfights and there is blood. A slider in Settings takes the blood down to none.</p></details>
+    <details><summary>Can I play it on a phone?</summary><p>Not with your thumbs. It wants a mouse and keyboard, or a controller. The trailer works everywhere.</p></details>
+  </div>
+
+  <h2 id="source">Take it apart</h2>
+  <div class="source">
+    <p><a href="https://github.com/nearbycoder/last-warning">github.com/nearbycoder/last-warning</a></p>
+    <p>The game, the engine, the synthesiser, the models and the script that took these pictures are all there. Code is under the <a href="https://github.com/nearbycoder/last-warning/blob/main/LICENSE">MIT licence</a>. Models, music, pictures and story are under <a href="https://creativecommons.org/licenses/by/4.0/">Creative Commons Attribution 4.0</a>: use them, and say where they came from.</p>
+  </div>
+</section>
+</main>
+
+<footer class="last" id="last">
+  <picture><source type="image/avif" srcset="media/last-960.avif 960w, media/last.avif 1920w" sizes="max(100vw, 160vh)"><img src="media/last.jpg" srcset="media/last-960.jpg 960w, media/last.jpg 1920w" sizes="max(100vw, 160vh)" alt="Vale alone in the blacked-out club, facing you, the bar glowing behind" loading="lazy" width="1920" height="1080"></picture>
+  <h2>They cleared the floor for you</h2>
+  <button class="send" id="send" hidden>Send it to a friend</button>
+  <a class="play" href="play/?go=story" data-play="story"><b>Play now</b><span class="how">or press <kbd>Enter</kbd></span><span class="terms">Do try to be worth it.</span></a>
+  <p class="block"><b>The Velvet Room</b> <i>presents</i> <b>Last Warning</b> <i>written in</i> <b>Blood</b> <i>models by</i> <b>Bloodshot</b> <i>pictures by</i> <b>WebGPU</b> <i>score at</i> <b>126 beats a minute</b> <i>type</i> <b>Bodoni Moda</b> <i>and</i> <b>Barlow Condensed</b>, <a href="fonts/OFL-bodoni.txt">Open Font Licence</a> <i>an original work: every character, place, weapon, model and note was made for it</i></p>
+</footer>
+<script type="module" src="js/site.js"></script>
+</body>
+</html>

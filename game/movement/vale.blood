@@ -1,0 +1,432 @@
+/// Vale. Every state accepts the next action as early as it can: that is the whole feel of the game.
+namespace lw
+
+const RUN: f32 = 6.3
+
+/// Where shots go: the cursor or stick, nudged onto a body that is nearly under it.
+pub fn Game.aim_dir(g: Game, reach: f32) -> V3 {
+    let a = g.act[0]
+    let pad = g.held(B_PAD)
+    let cone: f32 = if pad { 0.24 } else { 0.07 }
+    let best = a.aim
+    let bs: f32 = 1.0e9
+    for k in 1..g.act.len() {
+        let e = g.act[k]
+        if !e.alive() || e.st == St.Down { continue }
+        let to = e.p.add(e.v.mul(0.03)).sub(a.p)
+        let d = to.len2()
+        if d > reach { continue }
+        let off = wrap(to.heading() - a.aim.heading()).abs()
+        // Wider when close: a body fills more of the view.
+        if off < cone + 0.30 / fmax(d, 1.0) && off * 6.0 + d * 0.1 < bs { bs = off * 6.0 + d * 0.1; best = to.unit2() }
+    }
+    best
+}
+
+fn Game.read_aim(mut g: Game) {
+    let a = g.act[0]
+    if g.held(B_PAD) {
+        let s = v3(g.inp.ax, 0.0, g.inp.ay)
+        let m = v3(g.inp.mx, 0.0, g.inp.my)
+        if s.len2() > 0.30 { a.aim = s.unit2() } else if m.len2() > 0.3 && a.seen <= 0.0 { a.aim = m.unit2() }
+        a.want = 5.0
+    } else {
+        // The host sends x in half-heights, so aiming (and replays) never depend on the window's shape.
+        let at = g.cam.view.pick(g.inp.ax, g.inp.ay, 1.1)
+        let to = at.sub(a.p).flat()
+        if to.len2() > 0.25 { a.aim = to.unit2() }
+        a.want = to.len2()
+    }
+    g.act[0] = a
+}
+
+pub fn Game.step_vale(mut g: Game) {
+    let a0 = g.act[0]
+    if a0.st == St.Dead { return }
+    g.read_aim()
+    let dt = g.dt
+    let real = g.rdt
+    if g.hit_btn(B_STRIKE) { g.buf_strike = 0.20 } else { g.buf_strike -= real }
+    if g.hit_btn(B_DODGE) { g.buf_dodge = 0.18 } else { g.buf_dodge -= real }
+    if g.hit_btn(B_SLIDE) { g.buf_slide = 0.18 } else { g.buf_slide -= real }
+    if g.hit_btn(B_GRAB) { g.buf_grab = 0.16 } else { g.buf_grab -= real }
+    if g.hit_btn(B_USE) { g.buf_use = 0.16 } else { g.buf_use -= real }
+    // A tap that lands while the action cycles still counts.
+    if g.hit_btn(B_FIRE) { g.buf_fire = 0.12 } else { g.buf_fire -= real }
+    g.chain_t -= dt
+    g.since_dodge += dt
+    g.since_slide += dt
+    g.since_vault += dt
+    g.air_tag -= dt
+    if g.hit_btn(B_FOCUS) {
+        if g.focus_on { g.focus_on = false; g.play(S_FOCUS_OUT, a0.p, 0.6, 1.0) }
+        else if g.focus > 12.0 { g.focus_on = true; g.play(S_FOCUS_IN, a0.p, 0.7, 1.0) }
+    }
+    if g.focus_on { g.focus -= 21.0 * real; if g.focus <= 0.0 { g.focus = 0.0; g.focus_on = false; g.play(S_FOCUS_OUT, a0.p, 0.6, 1.0) } }
+
+    let mv = v3(g.inp.mx, 0.0, g.inp.my)
+    if mv.len2() > 1.0 { mv = mv.unit2() }
+    let moving = mv.len2() > 0.25
+    let a = g.act[0]
+    a.t += dt
+    a.inv -= dt
+    a.cool -= dt
+    a.seen -= dt
+    a.thrown = fmax(a.thrown - dt * 5.0, 0.0)
+    // The gun comes up when it is needed and settles when it is not.
+    let hot = g.story.fighting || g.held(B_FIRE) || a.seen > 0.0
+    a.aimw += ((if hot { 1.0 } else { 0.35 }) - a.aimw) * ease(12.0, dt)
+    g.act[0] = a
+
+    let free = match a.st {
+        St.Free => true
+        St.Act => a.mt >= g.lib.v[a.act.to_u64()].cancel && a.act != V_NONE || a.act == V_NONE || a.act == V_TOSS || a.act == V_PARRY && a.mt > 0.09
+        St.Dodge => a.t > 0.24
+        St.Slide => a.t > 0.08
+        St.Dive => a.t > 0.10
+        St.Vault => a.t > 0.12
+        St.Rise => a.t > 0.3
+        _ => false
+    }
+
+    // ── actions, in priority order ──
+    if free && g.buf_strike > 0.0 { g.buf_strike = 0.0; let _ = g.strike() }
+    else if (free || a.st == St.Act && a.mt > 0.06 && a.act < V_PARRY && a.act != V_PALM) && g.buf_dodge > 0.0 {
+        g.buf_dodge = 0.0
+        g.evade(mv, a.st == St.Slide)
+    }
+    else if (free || a.st == St.Dodge && a.t > 0.10) && g.buf_slide > 0.0 {
+        g.buf_slide = 0.0
+        if a.st == St.Dodge || a.st == St.Vault { g.dive(if moving { mv } else { a.v.unit2() }) } else { g.slide(if moving { mv } else { a.aim }) }
+    }
+    else if free && g.buf_grab > 0.0 { g.buf_grab = 0.0; let _ = g.grab() }
+    else if free && g.buf_use > 0.0 { g.buf_use = 0.0; g.use_near() }
+    g.shoot(free)
+    g.move_vale(mv, moving)
+}
+
+fn Game.evade(mut g: Game, mv: V3, from_slide: bool) {
+    let a = g.act[0]
+    if from_slide { g.dive(if mv.len2() > 0.3 { mv.unit2() } else { a.v.unit2() }); return }
+    let d = if mv.len2() > 0.3 { mv.unit2() } else { a.aim.mul(-1.0) }
+    let side = d.dot(v3(a.aim.z, 0.0, 0.0 - a.aim.x))
+    // Across the line of fire: a cartwheel keeps the eyes on target. Otherwise tuck and roll.
+    if side.abs() > 0.80 && g.flow.rank >= 1 {
+        g.act[0].start(St.Dodge, V_CARTWHEEL, 0.07)
+        g.act[0].yaw = d.yaw(if side > 0.0 { 0.0 - std.f32.HALF_PI } else { std.f32.HALF_PI }).heading()
+    } else {
+        g.act[0].start(St.Dodge, V_ROLL, 0.075)
+        g.act[0].yaw = d.heading()
+    }
+    g.act[0].v = d.mul(11.2)
+    g.act[0].reload = 0.0
+    g.play(S_DODGE, a.p, 0.6, 1.0)
+    g.scuff(a.p, d.mul(-3.0), 0.5)
+    if g.since_dodge > 0.5 && g.story.fighting { g.tag(T_DODGE, a.p) }
+    g.since_dodge = 0.0
+}
+fn Game.slide(mut g: Game, d: V3) {
+    let a = g.act[0]
+    let u = d.unit2()
+    g.act[0].start(St.Slide, V_SLIDE, 0.07)
+    g.act[0].yaw = u.heading()
+    g.act[0].v = u.mul(fmax(a.v.len2() + 3.2, 9.4))
+    g.scuff(a.p, u.mul(4.0), 0.8)
+    g.play(S_SLIDE, a.p, 0.7, 1.0)
+    g.since_slide = 0.0
+}
+fn Game.dive(mut g: Game, d: V3) {
+    let a = g.act[0]
+    let u = d.unit2()
+    // Diving away from the target falls backwards, still firing.
+    let back = u.dot(a.aim) < -0.35
+    g.act[0].start(St.Dive, V_DIVE, 0.06)
+    g.act[0].flip = if back { -1.0 } else { 1.0 }
+    g.act[0].yaw = if back { u.mul(-1.0).heading() } else { u.heading() }
+    g.act[0].v = u.mul(9.6)
+    g.act[0].inv = 0.18
+    g.play(S_DODGE, a.p, 0.7, 0.85)
+    if g.story.fighting { g.slowmo(0.42, 0.42) }
+}
+
+fn Game.move_vale(mut g: Game, mv: V3, moving: bool) {
+    let dt = g.dt
+    let a = g.act[0]
+    let hold = false
+    if a.wd > 0.0 && a.wt < a.wd {
+        a.wt = fmin(a.wt + dt, a.wd)
+        let goal = a.wa.lerp(a.wb, ramp(0.0, 1.0, a.wt / a.wd))
+        a.v = goal.sub(a.p).mul(1.0 / fmax(dt, 0.0005))
+        if a.v.len2() > 16.0 { a.v = a.v.unit2().mul(16.0) }
+        hold = true
+    }
+    match a.st {
+        St.Free => {
+            let speed = RUN * (if a.reload > 0.0 { 0.90 } else { 1.0 }) * (if g.held(B_FIRE) && is_gun(a.arm) { 0.86 } else { 1.0 })
+            a.v = a.v.lerp(mv.mul(speed), ease(if moving { 17.0 } else { 20.0 }, dt))
+            // Eyes lead; feet follow. Relaxed walking turns toward travel.
+            let face = if a.aimw > 0.6 || !moving { a.aim.heading() } else { mv.heading() }
+            a.yaw = turn(a.yaw, face, ease(21.0, dt))
+        }
+        St.Act => {
+            if !hold { a.v = a.v.mul(1.0 - ease(13.0, dt)) }
+            let m = a.act.to_u64()
+            if a.act == V_NONE { a.st = St.Free }
+            else {
+                let mov = g.lib.v[m]
+                if a.mt >= mov.cancel && moving && a.act < V_FIN_SHOT { a.v = a.v.lerp(mv.mul(RUN * 0.9), ease(12.0, dt)); if a.mt >= mov.cancel + 0.06 { a.st = St.Free; a.act = V_NONE; a.from = a.pose.settle(); a.bt = 0.0; a.bd = 0.12 } }
+            }
+        }
+        St.Dodge => {
+            a.v = a.v.mul(1.0 - ease(3.0, dt))
+            // Rolling through a pool throws water off the shoulders.
+            if g.wet(a.p) && g.vis.chance(dt * 26.0) { g.scuff(a.p, a.v.mul(0.5), 0.45) }
+            if a.t > 0.34 { a.land(1.6); a.st = St.Free; if moving { a.v = mv.mul(RUN) }; a.act = V_NONE; a.from = a.pose.settle(); a.bt = 0.0; a.bd = 0.11 }
+        }
+        St.Slide => {
+            a.v = a.v.mul(1.0 - ease(1.7, dt))
+            // Slides steer a little.
+            if moving { a.v = a.v.unit2().lerp(mv, ease(2.4, dt)).unit2().mul(a.v.len2()); a.yaw = turn(a.yaw, a.v.heading(), ease(12.0, dt)) }
+            // Heels plough a wake: spray in the pools, dust and the odd spark off brass inlay elsewhere.
+            if g.vis.chance(dt * 34.0) { let u = a.v.unit2(); g.scuff(a.p.add(u.mul(0.55)), a.v.mul(0.55), 0.10 + a.v.len2() * 0.034) }
+            if a.v.len2() > 5.0 && !g.wet(a.p) && g.vis.chance(dt * 20.0) { g.sparks(v3(a.p.x, 0.05, a.p.z).add(a.v.unit2().mul(0.75)), a.v.unit2().mul(-0.2).add(v3(0.0, 0.5, 0.0)), 1, rgb(1.0, 0.70, 0.36), 2.6) }
+            if a.t > 0.66 || a.v.len2() < 2.6 { a.start(St.Free, V_NONE, 0.14) }
+        }
+        St.Dive => {
+            a.v = a.v.mul(1.0 - ease(if a.t > 0.36 { 7.0 } else { 0.7 }, dt))
+            if a.t > 0.36 && !a.struck { a.struck = true; g.play(S_BODY, a.p, 0.5, 1.2); g.act[0] = a; g.scuff(a.p, a.v.mul(0.5), 1.0); g.punch(0.0, 0.16); a = g.act[0] }
+            if a.t > 0.62 {
+                // Come out of it on the move.
+                let d = if moving { mv.unit2() } else { a.v.unit2() }
+                if moving { a.start(St.Dodge, V_ROLL, 0.10); a.mt = 0.12; a.t = 0.06; a.yaw = d.heading(); a.v = d.mul(8.0) } else { a.start(St.Rise, V_GETUP, 0.10); a.rate = 1.5 }
+            }
+        }
+        St.Vault => { if a.wt >= a.wd { a.v = a.wb.sub(a.wa).unit2().mul(RUN * 0.9); a.start(St.Free, V_NONE, 0.12); a.land(3.0); g.act[0] = a; g.scuff(a.p, a.v.mul(0.4), 0.55); g.punch(0.0, 0.10); a = g.act[0] } }
+        St.Rise => { a.v = a.v.mul(1.0 - ease(12.0, dt)); if a.t > 0.36 { a.start(St.Free, V_NONE, 0.12) } }
+        St.Hit => { a.v = a.v.mul(1.0 - ease(7.0, dt)); if a.t > 0.30 { a.start(St.Free, V_NONE, 0.12) } }
+        _ => {}
+    }
+    // Contact frames.
+    if a.st == St.Act && a.act != V_NONE && !a.struck && a.mt >= g.lib.v[a.act.to_u64()].hit {
+        a.struck = true
+        g.act[0] = a
+        if a.act == V_THROW { g.throw_hit() }
+        else if a.act == V_FIN_SHOT || a.act == V_FIN_SLAM || a.act == V_FIN_BREAK || a.act == V_FIN_SPIN || a.act == V_FIN_GUNKATA { g.finish_hit() }
+        else if a.act != V_TOSS && a.act != V_PARRY && a.act != V_PICKUP { g.connect() }
+        a = g.act[0]
+    }
+    let next = a.p.add(a.v.mul(dt))
+    // Going somewhere fast through a window is encouraged.
+    let fast = a.v.len2()
+    if fast > 5.2 || a.st == St.Dodge || a.st == St.Dive || a.st == St.Slide {
+        let r = g.solids.ray(v3(a.p.x, 0.5, a.p.z), a.v.unit2(), 0.75, F_GLASS)
+        if r.hit && a.st != St.Free {
+            g.act[0] = a
+            let id = g.solids.s[r.id.to_u64()].prop
+            g.hurt_prop((id - 1).to_u64(), 99.0, a.v.unit2(), a.p, true)
+            g.rebuild()
+            g.punch(0.03, 0.25)
+            g.slowmo(0.4, 0.25)
+            a = g.act[0]
+        }
+    }
+    if (a.st == St.Free || a.st == St.Slide || a.st == St.Dodge && a.t > 0.16) && fast > 3.4 && moving {
+        let u = a.v.unit2()
+        let r = g.solids.ray(v3(a.p.x, 0.2, a.p.z), u, 0.72, F_VAULT)
+        if r.hit && 0.0 - r.n.dot(u) > 0.55 {
+            // Find clear floor beyond.
+            for q in 0..8 {
+                let far = r.t + 0.7 + q.to_f32() * 0.25
+                let land = a.p.add(u.mul(far))
+                if !g.solids.push_out(v3(land.x, 0.1, land.z), 0.30, false).hit && !g.solids.ray(v3(a.p.x, 1.6, a.p.z), u, far, F_WALK).hit {
+                    a.start(St.Vault, V_VAULT, 0.05)
+                    a.yaw = u.heading()
+                    a.warp(land, 0.10 + far * 0.105)
+                    a.inv = 0.16
+                    g.since_vault = -0.24
+                    g.act[0] = a
+                    g.play(S_DODGE, a.p, 0.5, 1.2)
+                    if g.story.fighting { g.tag(T_VAULT, a.p) }
+                    return
+                }
+            }
+        }
+    }
+    if a.st == St.Vault { a.p = v3(next.x, 0.0, next.z) }
+    else {
+        let r = g.solids.slide_to(a.p, next, if a.st == St.Slide || a.st == St.Dodge { 0.26 } else { 0.32 })
+        a.p = v3(r.at.x, 0.0, r.at.z)
+        if r.hit { let vn = a.v.dot(r.n); if vn < 0.0 { a.v = a.v.sub(r.n.mul(vn)) } }
+    }
+    g.act[0] = a
+    // Shoulder loose furniture aside while moving fast.
+    if fast > 6.8 {
+        for i in 0..g.props.len() {
+            let p = g.props[i]
+            if p.gone || !p.loose || p.kicked > 0.0 || p.y > 0.2 { continue }
+            let r = if p.hz > 0.0 { fmax(p.hx, p.hz) } else { p.r }
+            if p.p.dist2(a.p) < r + 0.48 && p.p.sub(a.p).dot(a.v) > 0.0 { g.kick_prop(i, a.v.unit2().mul(fast * 0.95), true) }
+        }
+    }
+}
+
+fn Game.shoot(mut g: Game, free: bool) {
+    let a = g.act[0]
+    let dt = g.dt
+    // Draw the holstered gun once the hands are empty.
+    if a.arm == A_NONE && a.hol != A_NONE && a.st != St.Act { g.act[0].arm = a.hol; g.act[0].ammo = a.hol_ammo; g.act[0].mags = a.hol_mags; g.act[0].hol = A_NONE; g.act[0].cool = 0.12; g.play(S_DRY, a.p, 0.4, 1.3); return }
+    let press = g.hit_btn(B_FIRE)
+    let arm = arm_of(a.arm)
+    if !is_gun(a.arm) {
+        if press && free { if arm.grip == Grip.Item { g.hurl(g.aim_dir(16.0)) } else { let _ = g.strike() } }
+        return
+    }
+    let can = a.st == St.Free || a.st == St.Slide || a.st == St.Dive || a.st == St.Vault || a.st == St.Dodge && a.t > 0.20 || a.st == St.Act && free
+    // Reload.
+    if a.reload > 0.0 {
+        if a.act != V_RELOAD && a.act != V_RELOAD_LONG { g.act[0].reload = 0.0 }
+        else {
+            a.reload -= dt
+            g.act[0].reload = a.reload
+            if a.reload <= 0.0 { g.act[0].ammo = arm.mag; if g.opt.mode != 6 { g.act[0].mags = a.mags - 1 }; g.play(S_RELOAD, a.p, 0.6, 1.25) }
+        }
+        if !(press && a.ammo > 0) { return }
+        g.act[0].reload = 0.0
+        g.act[0].act = V_NONE
+    }
+    // Leaning on an empty gun reloads it: nobody should have to let go of the trigger first.
+    let want_reload = g.hit_btn(B_RELOAD) && a.ammo < arm.mag || press && a.ammo == 0 || g.held(B_FIRE) && a.ammo == 0 && a.cool < -0.12
+    if want_reload && a.mags > 0 && a.st == St.Free {
+        let long = arm.grip == Grip.Long
+        g.act[0].start(St.Free, if long { V_RELOAD_LONG } else { V_RELOAD }, 0.08)
+        // The timer decides, so the animation must always outlast it: a tie used to cancel the reload.
+        g.act[0].rate = g.lib.v[(if long { V_RELOAD_LONG } else { V_RELOAD }).to_u64()].dur * 0.96 / arm.reload
+        g.act[0].reload = arm.reload
+        g.play(S_RELOAD, a.p, 0.6, 1.0)
+        return
+    }
+    if a.burst > 0 && can {
+        if a.cool <= 0.0 && a.ammo > 0 { g.pull(arm); g.act[0].burst = a.burst - 1; g.act[0].cool = if a.burst > 1 { 0.058 } else { arm.rate } }
+        if a.ammo == 0 { g.act[0].burst = 0 }
+        return
+    }
+    let go = if arm.auto { g.held(B_FIRE) || g.buf_fire > 0.0 } else { g.buf_fire > 0.0 || g.held(B_FIRE) && a.cool < -0.12 }
+    if !go || !can { return }
+    if a.ammo == 0 {
+        if press {
+            if a.mags == 0 { g.hurl(g.aim_dir(16.0)) } else { g.play(S_DRY, a.p, 0.6, 1.0) }
+        }
+        return
+    }
+    if a.cool > 0.0 { return }
+    g.buf_fire = 0.0
+    // A chain overhead beats a body in front.
+    let at = a.p.add(a.aim.mul(a.want))
+    if press && !g.held(B_PAD) && g.cut_down(at) { }
+    if arm.burst > 0 { g.act[0].burst = arm.burst - 1; g.act[0].cool = 0.058; g.pull(arm); return }
+    g.pull(arm)
+    g.act[0].cool = arm.rate
+}
+fn Game.pull(mut g: Game, arm: Arm) {
+    if g.act[0].st == St.Act { g.act[0].start(St.Free, V_NONE, 0.05) }
+    g.fire(0, g.aim_dir(18.0), 1.0 + g.flow.rank.to_f32() * 0.06, 0.0)
+    g.flow.fired += arm.pellets
+    g.act[0].ammo -= 1
+    g.act[0].seen = 1.6
+}
+
+/// What `E` would do right now: (kind, index). 1 weapon, 2 loose item, 3 breaker.
+fn Game.near_use(g: Game) -> (u32, u64, f32) {
+    let a = g.act[0]
+    let best: (u32, u64, f32) = (0, 0, 1.75)
+    for i in 0..g.picks.len() {
+        let p = g.picks[i]
+        if p.age < 0.15 || p.hot { continue }
+        let d = p.p.dist2(a.p) - 0.25
+        if d < best.2 { best = (1, i, d) }
+    }
+    if arm_of(a.arm).grip != Grip.Item {
+        for i in 0..g.props.len() {
+            let p = g.props[i]
+            if p.gone || !(p.mesh == M_STOOL || p.mesh == M_BUCKET || (p.mesh >= M_BOTTLE && p.mesh < M_BOTTLE + 3)) { continue }
+            let d = p.p.dist2(a.p) + 0.15
+            if d < best.2 { best = (2, i, d) }
+        }
+    }
+    for i in 0..g.props.len() { let p = g.props[i]; if p.mesh == M_BREAKER && p.fuse < 0.0 && p.p.dist2(a.p) < 1.7 { best = (3, i, 0.0) } }
+    best
+}
+fn Game.use_near(mut g: Game) {
+    let (kind, i, _) = g.near_use()
+    let a = g.act[0]
+    if kind == 0 { return }
+    if kind == 3 { g.blackout(i, true); return }
+    if kind == 1 {
+        let p = g.picks[i]
+        g.act[0].start(if a.st == St.Free { St.Free } else { a.st }, V_PICKUP, 0.04)
+        g.play(S_PICKUP, a.p, 0.7, 1.0)
+        g.tag(T_PICKUP, a.p)
+        if p.arm == a.arm && p.arm == A_KITE {
+            g.act[0].arm = A_TWIN
+            g.act[0].ammo = a.ammo + p.ammo
+            g.act[0].mags = a.mags + 1
+        } else if p.arm == a.arm && is_gun(p.arm) {
+            g.act[0].mags = a.mags + 1
+        } else {
+            if is_gun(p.arm) || !is_gun(a.arm) { g.drop_arm(0, a.aim.mul(-0.6)); if !is_gun(p.arm) { } }
+            else { g.act[0].hol = a.arm; g.act[0].hol_ammo = a.ammo; g.act[0].hol_mags = a.mags }
+            g.act[0].arm = p.arm
+            g.act[0].ammo = p.ammo
+            g.act[0].mags = p.mags
+        }
+        g.act[0].reload = 0.0
+        g.drop_pick(i)
+        return
+    }
+    let p = g.props[i]
+    g.props[i].gone = true
+    g.nav_dirty = true
+    if is_gun(a.arm) { g.act[0].hol = a.arm; g.act[0].hol_ammo = a.ammo; g.act[0].hol_mags = a.mags } else { g.drop_arm(0, a.aim.mul(-0.6)) }
+    g.act[0].arm = if p.mesh == M_STOOL { A_STOOL } else if p.mesh == M_BUCKET { A_BUCKET } else { A_BOTTLE }
+    g.act[0].ammo = 1
+    g.act[0].reload = 0.0
+    g.act[0].start(a.st, V_PICKUP, 0.04)
+    g.play(S_PICKUP, a.p, 0.5, 1.3)
+}
+/// Same-model guns underfoot top up the reserve without breaking stride.
+pub fn Game.scoop(mut g: Game) {
+    let a = g.act[0]
+    if !is_gun(a.arm) { return }
+    let i: u64 = 0
+    while i < g.picks.len() {
+        let p = g.picks[i]
+        let same = p.arm == a.arm || p.arm == A_KITE && a.arm == A_TWIN
+        if same && !(p.arm == A_KITE && a.arm == A_KITE) && p.age > 0.3 && a.mags < 4 && p.p.dist2(a.p) < 0.9 {
+            g.act[0].mags = a.mags + 1
+            g.play(S_PICKUP, a.p, 0.4, 1.4)
+            g.drop_pick(i)
+            return
+        }
+        i += 1
+    }
+}
+
+/// Contextual prompt for the HUD: 1 pick up, 2 finish, 3 counter, 4 cut the chain, 5 breaker, 6 disarm, 7 throw.
+pub fn Game.find_prompt(mut g: Game) {
+    g.prompt = 0
+    let a = g.act[0]
+    if a.st == St.Dead || g.story.over { return }
+    for k in 1..g.act.len() {
+        let e = g.act[k]
+        if e.plan >= 2 && e.tell > 0.0 && e.tell <= 0.42 && e.p.dist2(a.p) < 3.2 { g.prompt = 3; g.prompt_at = v3(e.p.x, 2.2 * e.scale, e.p.z); return }
+    }
+    let k = g.pick_foe(2.7, false)
+    if k > 0 && g.act[k.to_u64()].st == St.Dazed { let e = g.act[k.to_u64()]; g.prompt = 2; g.prompt_at = v3(e.p.x, 2.1 * e.scale, e.p.z); return }
+    let at = a.p.add(a.aim.mul(a.want))
+    if is_gun(a.arm) && !g.held(B_PAD) { for p in g.props { if p.hung && p.fuse < 0.0 && !p.gone && p.p.dist2(at) < 1.0 { g.prompt = 4; g.prompt_at = v3(p.p.x, 0.2, p.p.z); return } } }
+    if k > 0 && g.act[k.to_u64()].p.dist2(a.p) < 2.0 && is_gun(g.act[k.to_u64()].arm) { let e = g.act[k.to_u64()]; g.prompt = 6; g.prompt_at = v3(e.p.x, 2.1, e.p.z); return }
+    let (kind, i, _) = g.near_use()
+    if kind == 1 { g.prompt = 1 + 16 * g.picks[i].arm; g.prompt_at = v3(g.picks[i].p.x, 0.5, g.picks[i].p.z) }
+    else if kind == 2 { let m = g.props[i].mesh; g.prompt = 1 + 16 * (if m == M_STOOL { A_STOOL } else if m == M_BUCKET { A_BUCKET } else { A_BOTTLE }); g.prompt_at = v3(g.props[i].p.x, g.props[i].y + 0.6, g.props[i].p.z) }
+    else if kind == 3 { g.prompt = 5; g.prompt_at = v3(g.props[i].p.x, 1.8, g.props[i].p.z) }
+}

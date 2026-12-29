@@ -1,0 +1,150 @@
+/// The frame builder: gameplay emits instances, lights and sprites; `finish` sorts and bins them into flat
+/// f32/u32 streams the WebGPU host uploads without looking inside.
+namespace lw
+
+@derive(Copy)
+pub struct Tint { pub r: f32 = 1.0, pub g: f32 = 1.0, pub b: f32 = 1.0, pub glow: f32 = 1.0 }
+@inline pub fn rgb(r: f32, g: f32, b: f32) -> Tint { Tint { r, g, b, glow: 1.0 } }
+@inline pub fn lit(r: f32, g: f32, b: f32, glow: f32) -> Tint { Tint { r, g, b, glow } }
+pub fn Tint.mix(a: Tint, b: Tint, t: f32) -> Tint { Tint { r: mix(a.r, b.r, t), g: mix(a.g, b.g, t), b: mix(a.b, b.b, t), glow: mix(a.glow, b.glow, t) } }
+
+@derive(Copy)
+pub struct Inst {
+    pub mesh: u32
+    pub m: Mat
+    pub tint: Tint
+    /// First bone matrix, or -1 for rigid meshes.
+    pub bone: f32 = -1.0
+    pub flash: f32 = 0.0
+    pub fade: f32 = 0.0
+    /// Surface program: 0 plain, others are floor and glass materials in the shader.
+    pub mat: f32 = 0.0
+    pub rim: Tint = Tint { r: 0.0, g: 0.0, b: 0.0, glow: 0.0 }
+}
+
+@derive(Copy)
+pub struct Light {
+    pub p: V3
+    pub r: f32
+    pub c: V3
+    pub spot: bool = false
+    pub d: V3 = V3 { y: -1.0 }
+    pub outer: f32 = 0.8
+    pub inner: f32 = 0.9
+    pub shadow: f32 = -1.0
+    pub fog: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct Sprite { pub p: V3, pub size: f32, pub c: V3, pub a: f32, pub v: V3, pub kind: f32 }
+
+@derive(Copy)
+pub struct Decal { pub p: V3, pub r: f32, pub yaw: f32, pub kind: f32, pub seed: f32, pub c: V3, pub a: f32 = 1.0, pub age: f32 = 0.0, pub grow: f32 = 0.0 }
+
+pub const INST_F: u64 = 24
+pub const LIGHT_F: u64 = 16
+pub const GRID_W: u64 = 28
+pub const GRID_D: u64 = 20
+pub const GRID_CAP: u64 = 24
+
+pub struct Frame {
+    pub items: Vec<Inst>
+    pub lights: Vec<Light>
+    pub sprites: Vec<Sprite>
+    pub bones: Vec<f32>
+    pub meshes: u64
+    pub inst: Vec<f32>
+    pub draws: Vec<f32>
+    pub light_f: Vec<f32>
+    pub grid: Vec<f32>
+    pub sprite_f: Vec<f32>
+    pub decal_f: Vec<f32>
+    pub cam: Vec<f32>
+}
+pub fn Frame.new(meshes: u64) -> Frame {
+    Frame { items: [], lights: [], sprites: [], bones: [], meshes, inst: [], draws: [], light_f: [], grid: [], sprite_f: [], decal_f: [], cam: [] }
+}
+pub fn Frame.begin(mut f: Frame) { f.items.clear(); f.lights.clear(); f.sprites.clear(); f.bones.clear() }
+@inline pub fn Frame.put(mut f: Frame, i: Inst) { f.items.push(i) }
+pub fn Frame.mesh(mut f: Frame, mesh: u32, m: Mat, tint: Tint) { f.items.push(Inst { mesh, m, tint }) }
+pub fn Frame.light(mut f: Frame, l: Light) { if f.lights.len() < 120 { f.lights.push(l) } }
+pub fn Frame.sprite(mut f: Frame, s: Sprite) { if f.sprites.len() < 6000 { f.sprites.push(s) } }
+
+fn push_mat(mut o: Vec<f32>, m: Mat) {
+    o.push(m.x.x); o.push(m.y.x); o.push(m.z.x); o.push(m.o.x)
+    o.push(m.x.y); o.push(m.y.y); o.push(m.z.y); o.push(m.o.y)
+    o.push(m.x.z); o.push(m.y.z); o.push(m.z.z); o.push(m.o.z)
+}
+/// Append one skeleton; returns the index of its first bone.
+pub fn Frame.skeleton(mut f: Frame, b: Body) -> f32 {
+    let at = f.bones.len() / 12
+    for i in 0..20 { push_mat(mut f.bones, b.m[i]) }
+    at.to_f32()
+}
+
+pub fn Frame.finish(mut f: Frame, decals: [Decal]) {
+    // Counting sort by mesh so each mesh is one instanced draw.
+    let count: Vec<u32> = Vec.filled(f.meshes + 1, 0)
+    for i in f.items { count[i.mesh.to_u64() + 1] += 1 }
+    for m in 0..f.meshes { count[m + 1] += count[m] }
+    f.draws.clear()
+    for m in 0..f.meshes {
+        let n = count[m + 1] - count[m]
+        if n > 0 { f.draws.push(m.to_f32()); f.draws.push(count[m].to_f32()); f.draws.push(n.to_f32()) }
+    }
+    let order: Vec<u32> = Vec.filled(f.items.len(), 0)
+    let next = count.clone()
+    for k in 0..f.items.len() {
+        let m = f.items[k].mesh.to_u64()
+        order[next[m].to_u64()] = k.to_u32()
+        next[m] += 1
+    }
+    f.inst.clear()
+    for k in order {
+        let i = f.items[k.to_u64()]
+        push_mat(mut f.inst, i.m)
+        f.inst.push(i.tint.r); f.inst.push(i.tint.g); f.inst.push(i.tint.b); f.inst.push(i.tint.glow)
+        f.inst.push(i.bone); f.inst.push(i.flash); f.inst.push(i.fade); f.inst.push(i.mat)
+        f.inst.push(i.rim.r); f.inst.push(i.rim.g); f.inst.push(i.rim.b); f.inst.push(i.rim.glow)
+    }
+    // Lights, binned into a floor-plane grid so each pixel only visits its neighbours.
+    f.light_f.clear()
+    for l in f.lights {
+        f.light_f.push(l.p.x); f.light_f.push(l.p.y); f.light_f.push(l.p.z); f.light_f.push(l.r)
+        f.light_f.push(l.c.x); f.light_f.push(l.c.y); f.light_f.push(l.c.z); f.light_f.push(if l.spot { 1.0 } else { 0.0 })
+        f.light_f.push(l.d.x); f.light_f.push(l.d.y); f.light_f.push(l.d.z); f.light_f.push(l.outer)
+        f.light_f.push(l.inner); f.light_f.push(l.shadow); f.light_f.push(l.fog); f.light_f.push(0.0)
+    }
+    f.grid.clear()
+    for _ in 0..GRID_W * GRID_D * GRID_CAP { f.grid.push(-1.0) }
+    let used: Vec<u8> = Vec.filled(GRID_W * GRID_D, 0)
+    for li in 0..f.lights.len() {
+        let l = f.lights[li]
+        let x0 = clamp((l.p.x - l.r) * 0.5, 0.0, 27.0).to_u64()
+        let x1 = clamp((l.p.x + l.r) * 0.5, 0.0, 27.0).to_u64()
+        let z0 = clamp((l.p.z - l.r) * 0.5, 0.0, 19.0).to_u64()
+        let z1 = clamp((l.p.z + l.r) * 0.5, 0.0, 19.0).to_u64()
+        for j in z0..=z1 { for i in x0..=x1 {
+            // Nearest point of the cell to the light, on the floor plane.
+            let nx = clamp(l.p.x, i.to_f32() * 2.0, i.to_f32() * 2.0 + 2.0) - l.p.x
+            let nz = clamp(l.p.z, j.to_f32() * 2.0, j.to_f32() * 2.0 + 2.0) - l.p.z
+            if nx * nx + nz * nz > l.r * l.r { continue }
+            let c = j * GRID_W + i
+            let u = used[c].to_u64()
+            if u < GRID_CAP { f.grid[c * GRID_CAP + u] = li.to_f32(); used[c] = (u + 1).to_u8() }
+        } }
+    }
+    f.sprite_f.clear()
+    for s in f.sprites {
+        f.sprite_f.push(s.p.x); f.sprite_f.push(s.p.y); f.sprite_f.push(s.p.z); f.sprite_f.push(s.size)
+        f.sprite_f.push(s.c.x); f.sprite_f.push(s.c.y); f.sprite_f.push(s.c.z); f.sprite_f.push(s.a)
+        f.sprite_f.push(s.v.x); f.sprite_f.push(s.v.y); f.sprite_f.push(s.v.z); f.sprite_f.push(s.kind)
+    }
+    f.decal_f.clear()
+    for d in decals {
+        let k = if d.grow > 0.0 { ease(1.0 / d.grow, d.age) } else { 1.0 }
+        f.decal_f.push(d.p.x); f.decal_f.push(d.p.y); f.decal_f.push(d.p.z); f.decal_f.push(d.r * k)
+        f.decal_f.push(d.c.x); f.decal_f.push(d.c.y); f.decal_f.push(d.c.z); f.decal_f.push(d.a)
+        f.decal_f.push(d.yaw); f.decal_f.push(d.kind); f.decal_f.push(d.seed); f.decal_f.push(0.0)
+    }
+}

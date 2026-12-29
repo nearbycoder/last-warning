@@ -1,0 +1,304 @@
+/// Bullets are swept projectiles: fast from Vale, slow enough from everyone else to dodge.
+namespace lw
+
+/// Fire whatever actor `i` holds along `d`.
+pub fn Game.fire(mut g: Game, i: u64, d: V3, dmg_k: f32, speed: f32) {
+    let a = g.act[i]
+    let arm = arm_of(a.arm)
+    let me = i == 0
+    let at = g.muzzle(i)
+    let rng = g.rng
+    let side = v3(d.z, 0.0, 0.0 - d.x)
+    for n in 0..arm.pellets {
+        let s = if arm.pellets > 1 { (n.to_f32() / (arm.pellets - 1).to_f32() - 0.5) * arm.spread * 2.0 + rng.range(-0.03, 0.03) } else { rng.range(0.0 - arm.spread, arm.spread) * (if me { 1.0 } else { 1.6 }) }
+        let q = d.yaw(s)
+        let from = v3(a.p.x, if a.st == St.Slide { 0.62 } else { 1.22 }, a.p.z).add(side.mul(clamp(at.sub(a.p).dot(side), -0.18, 0.18)))
+        g.shots.push(Shot {
+            p: from, d: q, speed: if me { arm.speed * rng.range(0.94, 1.06) } else { speed }, dmg: arm.dmg * dmg_k, stag: arm.stagger, knock: arm.knock
+            mine: me, tint: if me { arm.tint } else { rgb(1.0, 0.16, 0.10) }, pierce: arm.pierce, arm: a.arm, from, y0: at.y, life: if me { 0.7 } else { 2.0 }
+        })
+    }
+    g.rng = rng
+    g.act[i].kick = fmin(a.kick + arm.kick, 1.7)
+    if arm.grip == Grip.Twin { g.act[i].hand = 1 - a.hand }
+    g.play(arm.sound, a.p, if me { 0.95 } else { 0.55 }, if me { 1.0 } else { 0.92 })
+    g.muzzle_fx(at, d, a.arm, if me { 1.0 } else { 0.85 })
+    // Brass leaves to the right, tumbling. Shells are bigger and slower.
+    if a.arm != A_HALO {
+        let shell = a.arm == A_VERDICT
+        let out = side.mul(-1.0)
+        let v = out.mul(g.vis.range(1.5, 2.5)).add(d.mul(g.vis.range(-0.9, 0.1))).add(v3(0.0, g.vis.range(1.9, 2.9), 0.0)).add(a.v.mul(0.5))
+        let k = if shell { 2.3 } else if a.arm == A_MAGISTRATE { 1.9 } else { 1.45 }
+        g.fx.drop(Debris { mesh: M_CASING, p: at.sub(d.mul(arm.barrel * 0.62)).add(out.mul(0.03)), v, rot: v3(0.0, d.heading(), 0.0).add(g.vis.ball().mul(0.4)), spin: v3(g.vis.range(14.0, 30.0), g.vis.range(-9.0, 9.0), g.vis.range(-6.0, 6.0)), k: v3(k, k, k), tint: if shell { rgb(0.80, 0.16, 0.10) } else { rgb(1.0, 0.68, 0.28) }, rad: 0.012 })
+    }
+    if me { g.cam.kick = g.cam.kick.sub(d.mul(0.045 + arm.kick * 0.090)); g.punch(0.0, 0.03 + arm.kick * 0.085) }
+}
+
+/// Closest approach of a segment to a vertical capsule, flattened. Returns travel distance or -1.
+fn graze(p: V3, d: V3, len: f32, c: V3, r: f32) -> f32 {
+    let q = c.sub(p).flat()
+    let t = clamp(q.dot(d), 0.0, len)
+    let e = q.sub(d.mul(t))
+    if e.dot(e) <= r * r { t } else { -1.0 }
+}
+
+pub fn Game.step_shots(mut g: Game) {
+    let dt = g.dt
+    let i: u64 = 0
+    while i < g.shots.len() {
+        let s = g.shots[i]
+        let len = s.speed * dt
+        s.life -= dt
+        let w = g.solids.ray(s.p, s.d, len, F_SHOT)
+        let reach = if w.hit { w.t } else { len }
+        // Nearest person along the way.
+        let who: i32 = -1
+        let best = reach + 0.001
+        if s.mine {
+            for k in 1..g.act.len() {
+                let a = g.act[k]
+                if !a.alive() || k.to_i32() == s.last { continue }
+                if a.st != St.Down && s.p.y > a.top() { continue }
+                // Generous against people, strict against walls.
+                let t = graze(s.p, s.d, reach, a.p, a.radius() + (if a.st == St.Down { 0.22 } else { 0.10 }))
+                if t >= 0.0 && t < best { best = t; who = k.to_i32() }
+            }
+        } else {
+            let a = g.act[0]
+            if a.alive() && s.last != 0 {
+                let t = graze(s.p, s.d, reach, a.p, a.radius() - 0.06)
+                if t >= 0.0 {
+                    if s.p.y > a.top() || a.st == St.Dodge || a.st == St.Dive || a.inv > 0.0 {
+                        if !s.near { s.near = true; g.near_miss(s.p.add(s.d.mul(t)), a.st == St.Dodge && a.t < 0.24 || a.st == St.Dive) }
+                    } else { best = t; who = 0 }
+                } else if !s.near && graze(s.p, s.d, reach, a.p, 0.85) >= 0.0 {
+                    s.near = true
+                    g.play(S_WHIZ, a.p, 0.6, 1.0)
+                }
+            }
+        }
+        if who >= 0 {
+            let at = s.p.add(s.d.mul(best))
+            let done = g.shot_hits(mut s, who.to_u64(), at)
+            if done { g.wake(s, at); g.drop_shot(i); continue }
+            s.p = at.add(s.d.mul(0.05))
+            s.last = who
+            g.shots[i] = s
+            i += 1
+            continue
+        }
+        if w.hit {
+            let at = s.p.add(s.d.mul(w.t))
+            let wall = g.solids.s[w.id.to_u64()]
+            let vis = v3(at.x, fmin(s.y0, wall.top - 0.05), at.z)
+            if wall.prop > 0 {
+                let pi = (wall.prop - 1).to_u64()
+                g.hurt_prop(pi, s.dmg, s.d, at, s.mine)
+                if wall.flags & F_GLASS != 0 {
+                    g.rebuild()
+                    s.p = at.add(s.d.mul(0.12))
+                    g.shots[i] = s
+                    i += 1
+                    continue
+                }
+                let q = g.props[pi]
+                g.impact(vis, w.n, s.d, stuff_of(q.mesh), q.tint, if arm_of(s.arm).pellets > 1 { 0.45 } else { 1.0 })
+            } else { g.impact(vis, w.n, s.d, if at.z > 30.0 { ST_BRICK } else { ST_PLASTER }, Tint {}, if arm_of(s.arm).pellets > 1 { 0.45 } else { 1.0 }) }
+            if s.arm == A_HALO { g.sparks(vis, w.n.add(s.d.mul(0.3)), 22, s.tint, 5.6); g.ring(v3(vis.x, 0.0, vis.z), 0.2, 5.0, v3(0.6, 1.4, 3.2), 0.26); g.flare(vis, v3(2.4, 5.0, 9.0), 4.0, 0.12) }
+            if g.vis.chance(0.5) { g.play(S_SPARK_HIT, at, 0.35, 1.0) }
+            g.wake(s, vis)
+            g.drop_shot(i)
+            continue
+        }
+        s.p = s.p.add(s.d.mul(len))
+        g.shots[i] = s
+        if s.life <= 0.0 { g.drop_shot(i); continue }
+        i += 1
+    }
+}
+/// The air a round leaves behind it, from the muzzle to wherever it stopped.
+fn Game.wake(mut g: Game, s: Shot, at: V3) {
+    if s.blade { return }
+    let from = v3(s.from.x, s.y0, s.from.z)
+    let to = v3(at.x, fmin(s.y0, 1.3), at.z)
+    let d = to.sub(from)
+    if d.len2() < 0.9 { return }
+    let c = v3(s.tint.r, s.tint.g, s.tint.b)
+    g.fx.emit(Particle { p: from.add(d.unit().mul(0.4)), v: d.sub(d.unit().mul(0.4)), life: 0.30, max: 0.30, size: if s.arm == A_HALO { 0.05 } else { 0.012 }, c: if s.arm == A_HALO { c.mul(3.0) } else if s.mine { c.mul(0.7).add(v3(0.25, 0.25, 0.28)) } else { c.mul(0.8) }, kind: S_TRAIL })
+}
+fn Game.drop_shot(mut g: Game, i: u64) { let n = g.shots.len() - 1; g.shots[i] = g.shots[n]; g.shots.truncate(n) }
+
+fn Game.near_miss(mut g: Game, at: V3, perfect: bool) {
+    g.play(S_WHIZ, at, 0.8, 1.0)
+    if !perfect || g.air_tag > 0.0 { return }
+    g.air_tag = 0.9
+    g.perfect()
+}
+/// Read an attack and slip it at the last instant.
+pub fn Game.perfect(mut g: Game) {
+    let p = g.act[0].p
+    g.flow.perfect += 1
+    g.tag(T_PERFECT, p)
+    g.play(S_PERFECT, p, 0.9, 1.0)
+    g.slowmo(0.28, 0.42)
+    g.sign(0.0, v3(p.x, 0.05, p.z), dir(g.act[0].yaw).heading(), 2.1, v3(0.10, 0.46, 1.9), 0.78)
+    g.wraith = 0.26
+    g.act[0].inv = fmax(g.act[0].inv, 0.30)
+    g.since_dodge = 0.0
+}
+
+/// Returns true when the shot is spent.
+fn Game.shot_hits(mut g: Game, mut s: Shot, k: u64, at: V3) -> bool {
+    let a = g.act[k]
+    let vis = v3(at.x, fmin(s.y0, a.top() * 0.86), at.z)
+    if !s.mine {
+        if g.harm(0, Hurt { dmg: s.dmg, stag: 0.0, d: s.d, knock: 1.2, tag: 0, mine: false }) { return true }
+        return a.inv > 0.0 && !s.blade
+    }
+    g.flow.landed += 1
+    let front = s.d.dot(dir(a.yaw)) < -0.35
+    let set = a.st == St.Free
+    // Duelists and the host turn bullets aside when they can see them coming; heavy rounds break the guard.
+    if front && set && a.tell <= 0.0 && a.guard > 0.0 && (a.kind == K_DUELIST || a.kind == K_MAITRE) && s.arm != A_HALO {
+        g.act[k].guard -= if s.arm == A_MAGISTRATE { 3.0 } else { 1.0 }
+        g.act[k].kick = 0.8
+        g.act[k].stag += s.stag * 0.35
+        g.play(S_BLADE, a.p, 0.8, 1.1)
+        g.impact(vis, s.d.mul(-1.0), s.d, ST_METAL, Tint {}, 1.3)
+        g.act[k].rock(s.d, 3.0)
+        if g.act[k].guard <= 0.0 { g.act[k].stag = a.stag_max; g.harm(k, Hurt { dmg: 1.0, stag: 60.0, d: s.d, knock: 1.0, tag: T_SHOT }) }
+        return true
+    }
+    // The shield soaks what it faces, but every hit wears down the arm behind it.
+    if a.kind == K_WARDEN && a.guard > 0.0 && front && a.st != St.Dazed && a.st != St.Down && s.arm != A_HALO {
+        g.act[k].kick = 0.7
+        g.act[k].guard -= s.dmg
+        g.play(S_CLANG, a.p, 0.7, 1.0)
+        g.impact(vis, s.d.mul(-1.0), s.d, ST_METAL, Tint {}, 1.0)
+        g.act[k].rock(s.d, 2.0 + s.knock)
+        if g.act[k].guard <= 0.0 { g.shield_off(k, s.d) }
+        return true
+    }
+    let r = at.dist2(s.from)
+    let crit = g.act[0].st != St.Free && r < 9.0 || g.rng.chance(if r < 6.0 { 0.16 } else { 0.08 })
+    let vale = g.act[0]
+    let tag = if vale.st == St.Dive || g.since_vault < 0.45 { T_AIR_SHOT } else if vale.st == St.Slide { T_SLIDE_SHOT } else if r < 1.9 { T_POINT_BLANK } else if crit { T_HEADSHOT } else { T_SHOT }
+    let k2: f32 = if crit { 1.9 } else if r < 1.9 { 1.5 } else { 1.0 }
+    g.blood(vis, s.d, if crit { 0.9 } else { 0.4 })
+    g.play(S_BODY, a.p, 0.35, 1.7)
+    if s.arm == A_HALO {
+        g.arc(k, vis, s)
+    }
+    let kind_k = if g.opt.mode == 3 { 0.6 } else { 1.0 }
+    let _ = g.harm(k, Hurt { dmg: s.dmg * k2 * kind_k, stag: s.stag * k2, d: s.d, knock: s.knock * (if r < 2.5 { 1.4 } else { 1.0 }), tag, crit })
+    if crit || s.knock > 2.0 { g.punch(0.030, 0.08) }
+    if s.pierce > 0 { s.pierce -= 1; s.dmg = s.dmg * 0.8; return false }
+    true
+}
+
+/// Halo rounds jump to anyone standing near the target.
+fn Game.arc(mut g: Game, k: u64, at: V3, s: Shot) {
+    let n: u32 = 0
+    for j in 1..g.act.len() {
+        if j == k || !g.act[j].up() { continue }
+        let b = g.act[j]
+        if b.p.dist2(at) > 3.6 || n >= 3 { continue }
+        n += 1
+        let to = v3(b.p.x, 1.2, b.p.z)
+        let q = at
+        for m in 1..=6 {
+            let t = m.to_f32() / 6.0
+            let r = if m == 6 { to } else { at.lerp(to, t).add(g.vis.ball().mul(0.22)) }
+            g.fx.emit(Particle { p: q, v: r.sub(q), life: 0.16, max: 0.16, size: 0.018, c: v3(2.4, 5.2, 11.0), kind: S_ARC })
+            q = r
+        }
+        let _ = g.harm(j, Hurt { dmg: 16.0, stag: 60.0, d: b.p.sub(at).unit2(), knock: 1.0, tag: T_SHOT, mine: false })
+    }
+    let _ = s
+}
+
+pub fn Game.shield_off(mut g: Game, k: u64, d: V3) {
+    let a = g.act[k]
+    g.act[k].guard = 0.0
+    g.act[k].stag = 0.0
+    g.act[k].start(St.Dazed, V_DAZED, 0.1)
+    g.act[k].v = d.mul(2.2)
+    g.play(S_CLANG, a.p, 1.0, 0.7)
+    g.punch(0.05, 0.3)
+    let at = a.body.j[skel.HAND_L]
+    g.fx.drop(Debris { mesh: M_SHIELD, p: at, v: d.mul(2.4).add(v3(0.0, 3.0, 0.0)), rot: v3(0.3, a.yaw, 0.0), spin: v3(6.0, 3.0, 2.0), tint: rgb(0.5, 0.5, 0.55), rad: 0.06 })
+}
+
+// ── things in flight or on the floor ────────────────────────────────────────────────────────────────
+pub fn Game.hurl(mut g: Game, d: V3) {
+    let a = g.act[0]
+    if a.arm == A_NONE { return }
+    let id = if a.arm == A_TWIN { A_KITE } else { a.arm }
+    let at = v3(a.p.x, 1.35, a.p.z).add(d.mul(0.4))
+    g.picks.push(Pickup { arm: id, ammo: if is_gun(id) { a.ammo } else { 1 }, mags: 0, p: at, v: d.mul(17.0).add(v3(0.0, 1.0, 0.0)), rot: v3(0.0, d.heading(), 0.0), spin: v3(17.0, 0.0, 0.0), hot: true })
+    if a.arm == A_TWIN { g.act[0].arm = A_KITE } else { g.act[0].arm = A_NONE; g.act[0].ammo = 0; g.act[0].mags = 0 }
+    g.act[0].start(if a.st == St.Free { St.Act } else { a.st }, V_TOSS, 0.03)
+    g.play(S_SWISH, a.p, 0.8, 0.9)
+}
+pub fn Game.step_picks(mut g: Game) {
+    let dt = g.dt
+    let i: u64 = 0
+    while i < g.picks.len() {
+        let p = g.picks[i]
+        p.age += dt
+        if p.rest { g.picks[i].age = p.age; i += 1; continue }
+        p.v.y -= (if p.hot { 5.0 } else { 14.0 }) * dt
+        let step = p.v.mul(dt)
+        if p.hot {
+            let l = step.len2()
+            let d = p.v.unit2()
+            let hit: i32 = -1
+            for k in 1..g.act.len() {
+                let a = g.act[k]
+                if a.alive() && a.st != St.Down && graze(p.p, d, l, a.p, a.radius() + 0.22) >= 0.0 { hit = k.to_i32(); break }
+            }
+            if hit >= 0 {
+                let k = hit.to_u64()
+                let item = arm_of(p.arm).grip == Grip.Item
+                g.play(if p.arm == A_BOTTLE { S_GLASS } else { S_PUNCH }, p.p, 0.9, 1.0)
+                g.punch(0.045, 0.12)
+                g.sparks(p.p, d.mul(-1.0), 10, lit(1.0, 0.9, 0.7, 1.0), 4.0)
+                if p.arm == A_RAPIER || p.arm == A_CUE { g.blood(p.p, d, 1.0) }
+                let _ = g.harm(k, Hurt { dmg: if p.arm == A_RAPIER { 90.0 } else if item { 26.0 } else { 18.0 }, stag: 60.0, d, knock: if p.arm == A_STOOL { 4.2 } else { 2.4 }, tag: T_HURL })
+                if item || p.arm == A_CUE { g.shatter(p, d); g.drop_pick(i); continue }
+                p.hot = false
+                p.v = v3(d.x * -1.6, 3.0, d.z * -1.6)
+                g.picks[i] = p
+                i += 1
+                continue
+            }
+            let w = g.solids.ray(p.p, d, l + 0.1, F_SHOT)
+            if w.hit {
+                let s = g.solids.s[w.id.to_u64()]
+                if s.prop > 0 { g.hurt_prop((s.prop - 1).to_u64(), 24.0, d, p.p, true) }
+                if arm_of(p.arm).grip == Grip.Item { g.shatter(p, d); g.drop_pick(i); continue }
+                g.play(S_CLANG, p.p, 0.4, 1.5)
+                p.hot = false
+                p.v = w.n.mul(2.0).add(v3(0.0, 1.0, 0.0))
+                step = v3(0.0, 0.0, 0.0)
+            }
+        }
+        p.p = p.p.add(step)
+        p.rot = p.rot.add(p.spin.mul(dt))
+        let r = g.solids.push_out(p.p, 0.10, true)
+        if r.hit { p.p.x = r.at.x; p.p.z = r.at.z; let vn = p.v.dot(r.n); if vn < 0.0 { p.v = p.v.sub(r.n.mul(vn * 1.4)) } }
+        if p.p.y < 0.06 {
+            p.p.y = 0.06
+            p.hot = false
+            if p.v.y < -1.6 { p.v = v3(p.v.x * 0.5, p.v.y * -0.32, p.v.z * 0.5); p.spin = p.spin.mul(0.5); g.play(S_CLANG, p.p, 0.22, 1.7) }
+            else { p.v = V3 {}; p.rest = true; g.scuff(p.p, V3 {}, 0.12); p.rot = v3(0.0, p.rot.y, std.f32.HALF_PI) }
+        }
+        g.picks[i] = p
+        i += 1
+    }
+}
+fn Game.drop_pick(mut g: Game, i: u64) { let n = g.picks.len() - 1; g.picks[i] = g.picks[n]; g.picks.truncate(n) }
+fn Game.shatter(mut g: Game, p: Pickup, d: V3) {
+    if p.arm == A_BOTTLE { g.play(S_GLASS, p.p, 0.9, 1.0); g.shards(p.p, d, 16, rgb(0.35, 0.65, 0.40), v3(0.08, 0.08, 0.08), 3.4) }
+    else { g.play(S_WOOD, p.p, 0.8, 1.2); g.chunks(p.p, d, 9, rgb(0.24, 0.12, 0.07), true, 0.15, 3.6) }
+}

@@ -1,0 +1,353 @@
+/// Hard-surface shorthand over Bloodshot's builders.
+namespace lw_assets
+
+pub fn id() -> bloodshot.Transform3D { bloodshot.Transform3D {} }
+pub fn at(x: f32, y: f32, z: f32) -> bloodshot.Transform3D { bloodshot.Transform3D.at(v(x, y, z)) }
+
+pub fn Model.bx(mut m: Model, c: bloodshot.V3, size: bloodshot.V3, r: f32, p: Paint) {
+    m.bx_at(size, r, bloodshot.Transform3D.at(c), p)
+}
+pub fn Model.bx_at(mut m: Model, size: bloodshot.V3, r: f32, xf: bloodshot.Transform3D, p: Paint) {
+    let t = bloodshot.Mesh3D {}
+    if r > 0.0 { t.push_beveled_box(size, r, 1, xf) } else { t.push_box_xform(size, xf, 1.0) }
+    m.add(t, p)
+}
+pub fn Model.tube(mut m: Model, a: bloodshot.V3, b: bloodshot.V3, r0: f32, r1: f32, segs: u64, p: Paint) {
+    let t = bloodshot.Mesh3D {}
+    t.push_tube(a, b, bloodshot.TubeOptions { r0, r1, segments: segs, cap: true })
+    m.add(t, p)
+}
+/// Chain of round-jointed tubes: neon strokes, rails, cables.
+pub fn Model.stroke(mut m: Model, pts: [bloodshot.V3], r: f32, segs: u64, p: Paint) {
+    for i in 1..pts.len() { m.tube(pts[i - 1], pts[i], r, r, segs, p) }
+    for q in pts { m.add_at(bloodshot.Mesh3D.icosphere(r, 1), bloodshot.Transform3D.at(q), p) }
+}
+pub fn Model.lathe(mut m: Model, prof: [bloodshot.Profile3D], segs: u32, xf: bloodshot.Transform3D, p: Paint) {
+    m.add_at(bloodshot.Mesh3D.lathe_profile(prof, bloodshot.LatheOptions { segments: segs, crease_deg: 32.0 }), xf, p)
+}
+pub fn pr(r: f32, y: f32) -> bloodshot.Profile3D { bloodshot.profile3d(r, y) }
+
+pub fn brass() -> Paint { alloy(214, 164, 82, 0.26) }
+pub fn steel() -> Paint { alloy(128, 134, 146, 0.32) }
+pub fn gunmetal() -> Paint { alloy(66, 70, 80, 0.36) }
+pub fn grip() -> Paint { of(K_LEATHER, ink(22, 21, 24, 0.7)) }
+
+// ── detail levels ───────────────────────────────────────────────────────────────────────────────────
+// A prop that is worth it comes in three: 0 for close-ups, 1 for the game camera, 2 for shadows and reflections.
+
+pub fn fl(i: u64) -> f32 { i.to_f32() }
+pub fn tier(name: str, d: u32) -> Model { if d == 0 { Model.new(name) } else if d == 1 { Model.new("${name}_mid") } else { Model.new("${name}_lod") } }
+/// Sides or steps for a round thing at detail `d`.
+pub fn seg(d: u32, n: u32) -> u32 {
+    let k = if d == 0 { n } else if d == 1 { (n * 5 + 4) / 8 } else { (n + 1) / 3 }
+    if k < 5 { 5 } else { k }
+}
+pub fn segs(d: u32, n: u32) -> u64 { seg(d, n).to_u64() }
+/// How many of something to place: close up, at game distance, in shadow.
+pub fn few(d: u32, a: u64, b: u64, c: u64) -> u64 { if d == 0 { a } else if d == 1 { b } else { c } }
+
+// ── surfaces with a history ─────────────────────────────────────────────────────────────────────────
+
+pub fn gilt() -> Paint { alloy(226, 176, 92, 0.34) }
+pub fn bronze() -> Paint { alloy(150, 100, 58, 0.40) }
+pub fn chrome() -> Paint { alloy(206, 210, 220, 0.16) }
+/// Old plate: enough bloom on it that an upright face still reads as silver in a dark room.
+pub fn silver() -> Paint { Paint { metal: 0.80, ..alloy(196, 190, 192, 0.30) } }
+pub fn iron() -> Paint { alloy(46, 48, 54, 0.52) }
+pub fn lacquer() -> Paint { ink(17, 14, 19, 0.13) }
+pub fn rubber() -> Paint { ink(20, 20, 22, 0.78) }
+pub fn burl() -> Paint { of(K_WOOD, ink(118, 60, 32, 0.24)) }
+pub fn ebony() -> Paint { of(K_WOOD, ink(40, 26, 24, 0.26)) }
+/// Lit from inside, but still a surface: lampshades, crystal, wax near a flame.
+pub fn ember(p: Paint, e: f32) -> Paint { Paint { emit: e, ..p } }
+
+// ── shapes ──────────────────────────────────────────────────────────────────────────────────────────
+
+pub fn moved(m: bloodshot.Mesh3D, xf: bloodshot.Transform3D) -> bloodshot.Mesh3D { let t = bloodshot.Mesh3D {}; t.push_mesh(m, xf); t }
+/// Local +Y along `d`.
+pub fn along(o: bloodshot.V3, d: bloodshot.V3) -> bloodshot.Transform3D { bloodshot.Transform3D.align_y(o, d) }
+/// Local +Z along +Y: turns a wall relief into a table top.
+pub fn lying(x: f32, y: f32, z: f32) -> bloodshot.Transform3D { at(x, y, z).pitch(0.0 - std.f32.HALF_PI) }
+/// Local +Y along +Z: turns a lathe to face the room.
+pub fn facing(x: f32, y: f32, z: f32) -> bloodshot.Transform3D { at(x, y, z).pitch(std.f32.HALF_PI) }
+pub fn rolled(xf: bloodshot.Transform3D, a: f32) -> bloodshot.Transform3D { xf.compose(bloodshot.transform_axis_angle(v(0.0, 0.0, 1.0), a)) }
+pub fn turn(xf: bloodshot.Transform3D, a: f32) -> bloodshot.Transform3D { xf.compose(bloodshot.transform_axis_angle(v(0.0, 1.0, 0.0), a)) }
+
+/// Outward normals of a profile, softened across shallow corners: (at the start, at the end) of each segment.
+fn edge_normals(q: [f32], closed: bool) -> Vec<(f32, f32, f32, f32)> {
+    let n = q.len / 2
+    let own: Vec<(f32, f32)> = []
+    for i in 1..n {
+        let a = q[i * 2] - q[i * 2 - 2]
+        let b = q[i * 2 + 1] - q[i * 2 - 1]
+        let l = fmax((a * a + b * b).sqrt(), 0.0000001)
+        own.push((b / l, 0.0 - a / l))
+    }
+    let out: Vec<(f32, f32, f32, f32)> = []
+    let m = own.len()
+    for i in 0..m {
+        let c = own[i]
+        let p = if i > 0 { own[i - 1] } else if closed { own[m - 1] } else { c }
+        let s = if i + 1 < m { own[i + 1] } else if closed { own[0] } else { c }
+        let a = if c.0 * p.0 + c.1 * p.1 > 0.72 { (c.0 + p.0, c.1 + p.1) } else { c }
+        let b = if c.0 * s.0 + c.1 * s.1 > 0.72 { (c.0 + s.0, c.1 + s.1) } else { c }
+        out.push((a.0, a.1, b.0, b.1))
+    }
+    out
+}
+fn face4(mut t: bloodshot.Mesh3D, p: [bloodshot.V3; 4], n: [bloodshot.V3; 4]) {
+    let k = t.positions.len()
+    for i in 0..4 { t.vertex(p[i], n[i].unit(), 0.0, 0.0) }
+    t.triangle(k, k + 1, k + 2)
+    t.triangle(k, k + 2, k + 3)
+}
+/// A moulding: the outline z, y, z, y… walked bottom to top (front faces +Z), drawn along X.
+pub fn molding(q: [f32], x0: f32, x1: f32) -> bloodshot.Mesh3D {
+    let t = bloodshot.Mesh3D {}
+    let ns = edge_normals(q, false)
+    for i in 0..ns.len() {
+        let n = ns[i]
+        let a = v(0.0, n.1, n.0)
+        let b = v(0.0, n.3, n.2)
+        face4(mut t, [v(x0, q[i * 2 + 1], q[i * 2]), v(x1, q[i * 2 + 1], q[i * 2]), v(x1, q[i * 2 + 3], q[i * 2 + 2]), v(x0, q[i * 2 + 3], q[i * 2 + 2])], [a, a, b, b])
+    }
+    t
+}
+pub fn Model.mold(mut m: Model, q: [f32], x0: f32, x1: f32, xf: bloodshot.Transform3D, p: Paint) { m.add_at(molding(q, x0, x1), xf, p) }
+/// A mitred frame in the XY plane, `w` by `h` outside. The outline runs inset, height, inset, height… from the outer edge in.
+pub fn Model.casing_frame(mut m: Model, w: f32, h: f32, q: [f32], xf: bloodshot.Transform3D, p: Paint) {
+    let t = bloodshot.Mesh3D {}
+    let ns = edge_normals(q, false)
+    let cx: [f32; 5] = [-1.0, 1.0, 1.0, -1.0, -1.0]
+    let cy: [f32; 5] = [-1.0, -1.0, 1.0, 1.0, -1.0]
+    let ox: [f32; 4] = [0.0, 1.0, 0.0, -1.0]
+    let oy: [f32; 4] = [-1.0, 0.0, 1.0, 0.0]
+    for s in 0..4 { for i in 0..ns.len() {
+        let n = ns[i]
+        let a = v(ox[s] * n.0, oy[s] * n.0, 0.0 - n.1)
+        let b = v(ox[s] * n.2, oy[s] * n.2, 0.0 - n.3)
+        let u0 = q[i * 2]
+        let u1 = q[i * 2 + 2]
+        face4(mut t, [v(cx[s] * (w * 0.5 - u0), cy[s] * (h * 0.5 - u0), q[i * 2 + 1]), v(cx[s + 1] * (w * 0.5 - u0), cy[s + 1] * (h * 0.5 - u0), q[i * 2 + 1])
+            v(cx[s + 1] * (w * 0.5 - u1), cy[s + 1] * (h * 0.5 - u1), q[i * 2 + 3]), v(cx[s] * (w * 0.5 - u1), cy[s] * (h * 0.5 - u1), q[i * 2 + 3])], [a, a, b, b])
+    } }
+    m.add_at(t, xf, p)
+}
+/// A convex plate with a chamfered front edge. Points x, y… anticlockwise, back at z 0, front at `t`.
+pub fn plate_mesh(q: [f32], t: f32, bevel: f32, back: bool) -> bloodshot.Mesh3D {
+    let g = bloodshot.Mesh3D {}
+    let n = q.len / 2
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    for i in 0..n { cx += q[i * 2] / fl(n); cy += q[i * 2 + 1] / fl(n) }
+    let ins: Vec<bloodshot.V3> = []
+    for i in 0..n {
+        let dx = cx - q[i * 2]
+        let dy = cy - q[i * 2 + 1]
+        let k = fmin(bevel * 1.4 / fmax((dx * dx + dy * dy).sqrt(), 0.0001), 0.8)
+        ins.push(v(q[i * 2] + dx * k, q[i * 2 + 1] + dy * k, t))
+    }
+    let up = v(0.0, 0.0, 1.0)
+    for i in 1..n - 1 {
+        let k = g.positions.len()
+        g.vertex(ins[0], up, 0.0, 0.0); g.vertex(ins[i], up, 0.0, 0.0); g.vertex(ins[i + 1], up, 0.0, 0.0)
+        g.triangle(k, k + 1, k + 2)
+        if back {
+            g.vertex(v(q[0], q[1], 0.0), up.mul(-1.0), 0.0, 0.0); g.vertex(v(q[i * 2 + 2], q[i * 2 + 3], 0.0), up.mul(-1.0), 0.0, 0.0); g.vertex(v(q[i * 2], q[i * 2 + 1], 0.0), up.mul(-1.0), 0.0, 0.0)
+            g.triangle(k + 3, k + 4, k + 5)
+        }
+    }
+    for i in 0..n {
+        let j = (i + 1) % n
+        let o = v(q[j * 2 + 1] - q[i * 2 + 1], q[i * 2] - q[j * 2], 0.0).unit()
+        let a = v(q[i * 2], q[i * 2 + 1], 0.0)
+        let b = v(q[j * 2], q[j * 2 + 1], 0.0)
+        let lip = fmax(t - bevel, 0.0)
+        if lip > 0.0001 { face4(mut g, [a, b, v(b.x, b.y, lip), v(a.x, a.y, lip)], [o, o, o, o]) }
+        if bevel > 0.0 { let s = o.add(up); face4(mut g, [v(a.x, a.y, lip), v(b.x, b.y, lip), ins[j], ins[i]], [s, s, s, s]) }
+    }
+    g
+}
+pub fn Model.plate(mut m: Model, q: [f32], t: f32, bevel: f32, xf: bloodshot.Transform3D, p: Paint) { m.add_at(plate_mesh(q, t, bevel, false), xf, p) }
+/// One ray of a sunburst: a wedge between two radii, `a` clockwise from up, `w0` and `w1` half-widths.
+pub fn Model.ray(mut m: Model, a: f32, r0: f32, r1: f32, w0: f32, w1: f32, t: f32, xf: bloodshot.Transform3D, p: Paint) {
+    let u = v(a.sin(), a.cos(), 0.0)
+    let s = v(a.cos(), 0.0 - a.sin(), 0.0)
+    let c: [bloodshot.V3; 4] = [u.mul(r0).sub(s.mul(w0)), u.mul(r0).add(s.mul(w0)), u.mul(r1).add(s.mul(w1)), u.mul(r1).sub(s.mul(w1))]
+    m.plate([c[0].x, c[0].y, c[1].x, c[1].y, c[2].x, c[2].y, c[3].x, c[3].y], t, t * 0.55, xf, p)
+}
+/// A height field over a `w` by `h` rectangle in XY, rising to +Z, with normals taken from the field.
+pub fn relief(w: f32, h: f32, nx: u64, ny: u64, up: (f32, f32) -> f32) -> bloodshot.Mesh3D {
+    let t = bloodshot.Mesh3D {}
+    let e = fmin(w / fl(nx), h / fl(ny)) * 0.35
+    for j in 0..ny + 1 { for i in 0..nx + 1 {
+        let x = (fl(i) / fl(nx) - 0.5) * w
+        let y = (fl(j) / fl(ny) - 0.5) * h
+        let z = up(x, y)
+        let n = v(up(x - e, y) - up(x + e, y), up(x, y - e) - up(x, y + e), e * 2.0)
+        t.vertex(v(x, y, z), n.unit(), 0.0, 0.0)
+        if i < nx && j < ny { let k = j * (nx + 1) + i; t.triangle(k, k + 1, k + nx + 2); t.triangle(k, k + nx + 2, k + nx + 1) }
+    } }
+    t
+}
+/// Diamond tufting: buttons on a lattice `px` by `py`, folds between them, pillows inside.
+pub fn tufted(x: f32, y: f32, px: f32, py: f32) -> f32 {
+    let a = x / px
+    let b = y / py
+    let s = ((a + b) * std.f32.HALF_PI).sin().abs()
+    let c = ((a - b) * std.f32.HALF_PI).sin().abs()
+    std.f32.pow(s * c + 0.0004, 0.38)
+}
+/// Round pads side by side.
+pub fn channel(x: f32, pitch: f32) -> f32 { let u = x / pitch; let f = (u - u.floor()) * 2.0 - 1.0; fmax(1.0 - f * f * f * f, 0.0).sqrt() * 0.7 + fmax(1.0 - f * f, 0.0) * 0.3 }
+
+/// Points on a smooth curve through `p`, `n` per span.
+pub fn curve(p: [bloodshot.V3], n: u64) -> Vec<bloodshot.V3> {
+    let o: Vec<bloodshot.V3> = []
+    let c = p.len
+    for i in 0..c - 1 {
+        let a = p[if i > 0 { i - 1 } else { 0 }]
+        let b = p[i]
+        let d = p[i + 1]
+        let e = p[if i + 2 < c { i + 2 } else { c - 1 }]
+        for k in 0..n {
+            let t = fl(k) / fl(n)
+            let t2 = t * t
+            let t3 = t2 * t
+            o.push(a.mul(0.5 * (2.0 * t2 - t - t3)).add(b.mul(0.5 * (3.0 * t3 - 5.0 * t2 + 2.0))).add(d.mul(0.5 * (4.0 * t2 - 3.0 * t3 + t))).add(e.mul(0.5 * (t3 - t2))))
+        }
+    }
+    o.push(p[c - 1])
+    o
+}
+/// One continuous tube along `p`: pipes, cables, neon, piping. The radius runs from `r0` to `r1`.
+pub fn hose(p: [bloodshot.V3], r0: f32, r1: f32, sides: u64, closed: bool) -> bloodshot.Mesh3D {
+    let rings: Vec<Vec<bloodshot.V3>> = []
+    let n = p.len
+    let up = v(0.0, 0.0, 0.0)
+    for i in 0..n {
+        let a = p[if i > 0 { i - 1 } else if closed { n - 1 } else { 0 }]
+        let b = p[if i + 1 < n { i + 1 } else if closed { 0 } else { n - 1 }]
+        let d = b.sub(a).unit()
+        if i == 0 { up = (if d.y.abs() < 0.9 { v(0.0, 1.0, 0.0) } else { v(1.0, 0.0, 0.0) }).cross(d).unit() }
+        up = up.sub(d.mul(up.dot(d))).unit()
+        let side = d.cross(up)
+        let r = mixf(r0, r1, fl(i) / fl(fmaxu(n - 1, 1)))
+        let ring: Vec<bloodshot.V3> = []
+        for k in 0..sides { let t = fl(k) / fl(sides) * std.f32.TAU; ring.push(p[i].add(up.mul(t.cos() * r)).add(side.mul(t.sin() * r))) }
+        rings.push(move ring)
+    }
+    bloodshot.mesh_loft(rings.view_of(), bloodshot.LoftSpec { cap: !closed, closed_v: closed })
+}
+pub fn fmaxu(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+pub fn Model.hose(mut m: Model, p: [bloodshot.V3], r: f32, sides: u64, c: Paint) { m.add(hose(p, r, r, sides, false), c) }
+/// A curved label or cuff: part of a cylinder from angle `a0` to `a1`, seen from outside.
+pub fn Model.wrap(mut m: Model, r: f32, y0: f32, y1: f32, a0: f32, a1: f32, n: u64, xf: bloodshot.Transform3D, p: Paint) {
+    let t = bloodshot.Mesh3D {}
+    for i in 0..n {
+        let a = mixf(a0, a1, fl(i) / fl(n))
+        let b = mixf(a0, a1, fl(i + 1) / fl(n))
+        let na = v(a.sin(), 0.0, a.cos())
+        let nb = v(b.sin(), 0.0, b.cos())
+        face4(mut t, [v(na.x * r, y0, na.z * r), v(nb.x * r, y0, nb.z * r), v(nb.x * r, y1, nb.z * r), v(na.x * r, y1, na.z * r)], [na, nb, nb, na])
+    }
+    m.add_at(t, xf, p)
+}
+/// Add `mesh` at `xf`, painting from where each point sat before it was moved.
+pub fn Model.add_local(mut m: Model, mesh: bloodshot.Mesh3D, xf: bloodshot.Transform3D, paint: (bloodshot.V3) -> Paint) {
+    let t = moved(mesh, xf)
+    let base = m.pos.len().to_u32()
+    for i in 0..t.positions.len() { m.pos.push(t.positions[i]); m.nor.push(t.normals[i]); m.paint.push(paint(mesh.positions[i])) }
+    for k in t.indices { m.idx.push(base + k) }
+}
+/// Turned glass. The renderer draws it opaque, so the light it would carry is painted on: a long window streak, a thinner
+/// one opposite, and a darker body. `carry` is how much light comes through from behind.
+pub fn Model.blown(mut m: Model, prof: [bloodshot.Profile3D], n: u32, xf: bloodshot.Transform3D, p: Paint, carry: f32) {
+    m.add_local(bloodshot.Mesh3D.lathe_profile(prof, bloodshot.LatheOptions { segments: n, crease_deg: 40.0 }), xf) { q =>
+        let a = std.f32.atan2(q.x, q.z)
+        let s = std.f32.exp(0.0 - (a - 0.62) * (a - 0.62) * 34.0) + 0.55 * std.f32.exp(0.0 - (a + 0.95) * (a + 0.95) * 60.0) + 0.35 * std.f32.exp(0.0 - (a.abs() - 2.6) * (a.abs() - 2.6) * 30.0)
+        Paint { r: p.r * 0.55 + s * 0.075, g: p.g * 0.55 + s * 0.080, b: p.b * 0.55 + s * 0.088, emit: carry, ..p }
+    }
+}
+/// A strip of cloth laid along a path of z, y points, `w` wide in X, rippling more towards the end.
+pub fn strip(path: [f32], w: f32, nx: u64, wave: f32, freq: f32) -> bloodshot.Mesh3D {
+    let rows: Vec<Vec<bloodshot.V3>> = []
+    let n = path.len / 2
+    for j in 0..n {
+        let t = fl(j) / fl(n - 1)
+        let row: Vec<bloodshot.V3> = []
+        for i in 0..nx + 1 { let x = (fl(i) / fl(nx) - 0.5) * w * (1.0 - 0.12 * t); row.push(v(x, path[j * 2 + 1], path[j * 2] + wave * t * (x * freq + 0.6).sin())) }
+        rows.push(move row)
+    }
+    bloodshot.mesh_loft(rows.view_of(), bloodshot.LoftSpec { closed_u: false })
+}
+/// The same sheet seen from both sides: leaves, curtains, paper.
+pub fn both(m: bloodshot.Mesh3D) -> bloodshot.Mesh3D {
+    let t = m.clone()
+    let k = m.positions.len().to_u32()
+    for i in 0..m.positions.len() { t.vertex(m.positions[i], m.normals[i].mul(-1.0), 0.0, 0.0) }
+    let i: u64 = 0
+    while i < m.indices.len() { t.indices.push(k + m.indices[i]); t.indices.push(k + m.indices[i + 2]); t.indices.push(k + m.indices[i + 1]); i += 3 }
+    t
+}
+/// A fluted shaft: `n` hollows of `depth` round a profile, fading out at its first and last ring. `per` points per flute.
+pub fn fluted(prof: [bloodshot.Profile3D], n: u64, per: u64, depth: f32) -> bloodshot.Mesh3D {
+    let rings: Vec<Vec<bloodshot.V3>> = []
+    for j in 0..prof.len {
+        let deep = if j == 0 || j == prof.len - 1 { 0.0 } else { depth }
+        let ring: Vec<bloodshot.V3> = []
+        for i in 0..n * per {
+            let u = fl(i % per) / fl(per) * 2.0 - 1.0
+            let r = prof[j].radius - deep * (1.0 - u * u)
+            let a = fl(i) * std.f32.TAU / fl(n * per)
+            ring.push(v(a.cos() * r, prof[j].height, 0.0 - a.sin() * r))
+        }
+        rings.push(move ring)
+    }
+    bloodshot.mesh_loft(rings.view_of(), bloodshot.LoftSpec {})
+}
+/// Small dome: buttons, studs, rivets.
+pub fn Model.stud(mut m: Model, r: f32, h: f32, sides: u32, xf: bloodshot.Transform3D, p: Paint) {
+    m.add_at(bloodshot.Mesh3D.lathe_profile([pr(r, 0.0), pr(r * 0.80, h * 0.66), pr(0.0, h)], bloodshot.LatheOptions { segments: sides, crease_deg: 80.0 }), xf, p)
+}
+/// A bracket: a moulding with its two ends closed back to the plane z = `back`.
+pub fn Model.console(mut m: Model, q: [f32], x0: f32, x1: f32, back: f32, xf: bloodshot.Transform3D, p: Paint) {
+    let t = molding(q, x0, x1)
+    let l = v(-1.0, 0.0, 0.0)
+    let r = v(1.0, 0.0, 0.0)
+    for i in 1..q.len / 2 {
+        let z0 = q[i * 2 - 2]
+        let y0 = q[i * 2 - 1]
+        let z1 = q[i * 2]
+        let y1 = q[i * 2 + 1]
+        if (y1 - y0).abs() < 0.0001 { continue }
+        face4(mut t, [v(x0, y0, back), v(x0, y0, z0), v(x0, y1, z1), v(x0, y1, back)], [l, l, l, l])
+        face4(mut t, [v(x1, y0, z0), v(x1, y0, back), v(x1, y1, back), v(x1, y1, z1)], [r, r, r, r])
+    }
+    m.add_at(t, xf, p)
+}
+/// Merge vertices that agree in place, normal and paint. Flat pieces are built a triangle at a time; this gets the size back.
+pub fn Model.weld(mut m: Model) {
+    let seen: Map<u64, u32> = Map.new()
+    let to: Vec<u32> = []
+    let pos: Vec<bloodshot.V3> = []
+    let nor: Vec<bloodshot.V3> = []
+    let paint: Vec<Paint> = []
+    for i in 0..m.pos.len() {
+        let p = m.pos[i]
+        let n = m.nor[i]
+        let c = m.paint[i]
+        let k: u64 = 1469598103
+        for x in [p.x * 50000.0, p.y * 50000.0, p.z * 50000.0, n.x * 100.0, n.y * 100.0, n.z * 100.0, c.r * 4000.0, c.g * 4000.0, c.b * 4000.0, c.emit * 4000.0, c.rough * 250.0, c.metal * 250.0 + c.tint * 2.0 + c.kind.to_f32() * 1000.0] {
+            k = (k ^ ((x + 4000000.0).round().to_u64())).wrapping_mul(1099511628211)
+            k = k ^ (k >> 29)
+        }
+        let j: u32 = seen.get(k) ?? 0xFFFFFFFF
+        if j == 0xFFFFFFFF { j = pos.len().to_u32(); seen.insert(k, j); pos.push(p); nor.push(n); paint.push(c) }
+        to.push(j)
+    }
+    for i in 0..m.idx.len() { m.idx[i] = to[m.idx[i].to_u64()] }
+    m.pos = move pos
+    m.nor = move nor
+    m.paint = move paint
+}
