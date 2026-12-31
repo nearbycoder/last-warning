@@ -166,13 +166,14 @@ pub fn Fx.step(mut f: Fx, dt: f32, quick: f32, w: Solids) -> u32 {
 }
 
 /// Everything but tells: debris, then soft things, then light. `calm` (0..1) turns bright bursts down.
-pub fn Fx.draw(f: Fx, mut out: Frame, calm: f32) {
+/// The game supplies the casing mesh and the first of two consecutive shard meshes.
+pub fn Fx.draw(f: Fx, mut out: Frame, calm: f32, casing: u32, shard: u32) {
     for d in f.ds {
         let r = euler(d.rot.x, d.rot.y, d.rot.z)
         out.put(Inst { mesh: d.mesh, m: r.scale(d.k.x, d.k.y, d.k.z).at(d.p), tint: d.tint, mat: d.mat })
         // Brass and glass wink as they turn through the light.
-        if d.rest || d.age > 1.6 || !(d.mesh == M_CASING || d.mesh == M_SHARD || d.mesh == M_SHARD + 1) { continue }
-        let g = (if d.mesh == M_CASING { r.z } else { r.y }).dot(v3(0.36, 0.80, 0.48)).abs()
+        if d.rest || d.age > 1.6 || !(d.mesh == casing || d.mesh == shard || d.mesh == shard + 1) { continue }
+        let g = (if d.mesh == casing { r.z } else { r.y }).dot(v3(0.36, 0.80, 0.48)).abs()
         let w = ramp(0.93, 1.0, g) * (1.0 - d.age * 0.6)
         if w > 0.02 { out.sprite(Sprite { p: d.p, size: 0.045 + 0.075 * w, c: v3(d.tint.r, d.tint.g, d.tint.b).mul(4.5 * w).add(v3(w, w, w)), a: 1.0, v: V3 {}, kind: S_GLINT }) }
     }

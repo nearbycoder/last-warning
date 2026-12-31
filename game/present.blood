@@ -126,7 +126,7 @@ pub fn Game.present(mut g: Game) {
         let bone = f.skeleton(q.body)
         f.put(Inst { mesh: K_VALE, m: Mat {}, tint: Tint { r: 0.06, g: 0.20, b: 1.0, glow: 0.9 }, bone, flash: 0.0, fade: 0.52 + 0.43 * (1.0 - t), rim: Tint { r: 0.08, g: 0.34, b: 1.0, glow: 11.0 * t } })
     }
-    g.fx.draw(mut f, g.calm)
+    g.fx.draw(mut f, g.calm, M_CASING, M_SHARD)
     // Rain over the street, from the clock alone: nothing here may touch a random stream.
     if look.z > 27.0 {
         for i in 0..170 {

@@ -18,7 +18,7 @@ This repository holds one complete encounter, **the Velvet Room**: a street door
 You need a Mac with Apple silicon (macOS 15 or newer) or Linux, [Node.js](https://nodejs.org) 22.7 or newer, Clang 16 or newer, `wasm-ld`, and Blood.
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.24
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
 export PATH="$HOME/.blood/bin:$PATH"                  # add this to your shell profile too
 brew install llvm lld                                 # macOS. On Ubuntu: sudo apt install clang lld
 

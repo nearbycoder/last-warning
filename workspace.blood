@@ -1,5 +1,5 @@
 /// Last Warning: engine, game, and audio packages. Bloodshot asset sources build separately (tools/assets.sh).
 Workspace {
-    toolchain: "0.0.24"
+    toolchain: "0.0.28"
     members: ["engine", "game", "audio"]
 }

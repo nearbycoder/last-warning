@@ -11,13 +11,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: { name: github-pages, url: "${{ steps.pages.outputs.page_url }}" }
-    env: { BLOOD_CPU: generic, BLOOD_TOOLCHAIN: "0.0.24" }
+    env: { BLOOD_CPU: generic, BLOOD_TOOLCHAIN: "0.0.28" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: sudo apt-get update && sudo apt-get install -y clang lld
-      - run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.24
+      - run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
       - run: tools/check.sh
       - uses: actions/upload-pages-artifact@v3
         with: { path: dist }
